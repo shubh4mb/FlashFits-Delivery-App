@@ -50,8 +50,6 @@
       "favicon": "./assets/favicon.png"
     },
     "extra": {
-      // "BACKEND_URL": "http://192.168.29.230:5000",
-      "BACKEND_URL": "https://api.theflashfits.com",
       "eas": {
         "projectId": "e1c32e96-5683-4f7d-acb3-58a1b3fa69b1"
       }

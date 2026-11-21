@@ -4,6 +4,7 @@ import mitt from "mitt";
 import Constants from "expo-constants";
 import * as SecureStore from "expo-secure-store";
 import { playOrderAlert, forceStopAlert } from "../utils/alertManager";
+import { BACKEND_URL } from "./axiosConfig";
 
 let socket = null;
 let currentRiderId = null;
@@ -43,11 +44,7 @@ export const connectRiderSocket = (riderId) => {
   }
 
   const role = "deliveryRider";
-  const backendUrl =
-    Constants.expoConfig?.extra?.BACKEND_URL ||
-    Constants.manifest?.extra?.BACKEND_URL ||
-    "http://192.168.29.230:5000";
-  socket = socketIO(backendUrl, {
+  socket = socketIO(BACKEND_URL, {
     transports: ["websocket", "polling"],
     query: { riderId: currentRiderId, role },
     // Robust reconnection settings
@@ -206,12 +203,25 @@ export const connectRiderSocket = (riderId) => {
   });
 
   socket.on("orderUpdate", async (order) => {
+    if (!order) return;
+    const incomingId = String(order._id || order.orderId || "").trim();
+
     // Merge with stored order data to preserve locally-stored fields
     // (shopName, cutomerAddress, customerLocation etc. which backend doesn't send)
     try {
       const storedStr = await SecureStore.getItemAsync("acceptOrder");
+      const activeOrderId = currentOrderId || (await SecureStore.getItemAsync("currentOrderId"));
+
       if (storedStr) {
         const storedOrder = JSON.parse(storedStr);
+        const myOrderId = String(storedOrder._id || storedOrder.orderId || activeOrderId || "").trim();
+
+        // 🛡️ Guard: Only accept updates for THIS rider's active order
+        if (incomingId && myOrderId && incomingId !== myOrderId) {
+          console.log(`🛡️ socketConfig: Ignored orderUpdate for #${incomingId} (my active order is #${myOrderId})`);
+          return;
+        }
+
         const mergedOrder = { ...storedOrder, ...order };
         // Preserve fields that backend doesn't send
         if (!order.shopName && storedOrder.shopName) mergedOrder.shopName = storedOrder.shopName;
@@ -234,13 +244,18 @@ export const connectRiderSocket = (riderId) => {
         await SecureStore.setItemAsync("acceptOrder", JSON.stringify(mergedOrder));
         emitter.emit("orderUpdate", mergedOrder);
         return;
+      } else if (activeOrderId && incomingId && incomingId !== String(activeOrderId).trim()) {
+        console.log(`🛡️ socketConfig: Ignored orderUpdate for #${incomingId} (active order is #${activeOrderId})`);
+        return;
       }
     } catch (err) {
       console.error("Error merging order update:", err);
     }
 
-    // Fallback: emit raw order
-    emitter.emit("orderUpdate", order);
+    // Fallback: emit raw order only if it matches current active order
+    if (!currentOrderId || (incomingId && incomingId === String(currentOrderId).trim())) {
+      emitter.emit("orderUpdate", order);
+    }
   });
 
   return socket;
@@ -276,15 +291,28 @@ export const disconnectRiderSocket = (riderId) => {
 export const getSocket = () => socket;
 
 export const joinOrderRoom = (orderId) => {
-  if (socket && socket.connected) {
-    console.log("✅ Emitting joinOrderRoom event for order:", orderId);
-    socket.emit("joinOrderRoom", orderId);
+  if (socket && socket.connected && orderId) {
+    const cleanId = String(orderId).replace(/^["']|["']$/g, '').trim();
+    if (currentOrderId && currentOrderId !== cleanId) {
+      console.log(`Leaving previous order room: ${currentOrderId}`);
+      socket.emit("leaveOrderRoom", currentOrderId);
+    }
+    currentOrderId = cleanId;
+    console.log("✅ Emitting joinOrderRoom event for order:", cleanId);
+    socket.emit("joinOrderRoom", cleanId);
+  } else if (!orderId) {
+    console.warn("⚠️ joinOrderRoom called with empty orderId");
   } else {
     console.error("❌ Cannot join order room: Socket not connected");
   }
 };
 
 export const clearCurrentOrder = async () => {
+  if (socket && socket.connected && currentOrderId) {
+    try {
+      socket.emit("leaveOrderRoom", currentOrderId);
+    } catch (e) {}
+  }
   currentOrderId = null;
   pendingOrderPayload = null;
   try {

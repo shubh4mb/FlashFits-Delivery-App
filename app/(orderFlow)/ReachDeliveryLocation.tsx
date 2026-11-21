@@ -7,10 +7,14 @@ import {
   ActivityIndicator,
   Alert,
   Linking,
+  ScrollView,
 } from "react-native";
+import { Ionicons } from "@expo/vector-icons";
 import * as SecureStore from "expo-secure-store";
 import { ReachedCustomerLocationApi } from "../api/orderFlow";
 import { getCurrentLocation } from "../../utils/updateLocation";
+import { OrderItemCard } from "../../components/OrderFlowComponents/OrderItemCard";
+import { ImagePreviewModal } from "../../components/OrderFlowComponents/ImagePreviewModal";
 
 type Props = {
   onNext: () => void;
@@ -19,6 +23,8 @@ type Props = {
 export default function ReachDeliveryLocation({ onNext }: Props) {
   const [loading, setLoading] = useState(false);
   const [order, setOrder] = useState<any>(null);
+  const [itemsExpanded, setItemsExpanded] = useState(false);
+  const [previewItem, setPreviewItem] = useState<any | null>(null);
   const [customerCoords, setCustomerCoords] = useState<{
     lat: number;
     lng: number;
@@ -157,6 +163,57 @@ export default function ReachDeliveryLocation({ onNext }: Props) {
           </View>
         </View>
 
+        {/* Package Items Preview with Photos */}
+        {order?.items && order.items.length > 0 && (
+          <View style={styles.itemsCard}>
+            <TouchableOpacity
+              style={styles.itemsHeader}
+              onPress={() => setItemsExpanded((prev) => !prev)}
+              activeOpacity={0.7}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <View style={styles.bagIconWrap}>
+                  <Ionicons name="bag-handle" size={15} color="#4f46e5" />
+                </View>
+                <Text style={styles.itemsHeaderTitle}>
+                  Items to Deliver ({order.items.length})
+                </Text>
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <Text style={styles.expandText}>
+                  {itemsExpanded ? "Hide" : "View Photos"}
+                </Text>
+                <Ionicons
+                  name={itemsExpanded ? "chevron-up" : "chevron-down"}
+                  size={16}
+                  color="#4f46e5"
+                />
+              </View>
+            </TouchableOpacity>
+
+            {itemsExpanded && (
+              <View style={styles.itemsListContainer}>
+                <Text style={styles.tapHint}>Tap photo to inspect garment details</Text>
+                <ScrollView
+                  style={{ maxHeight: 200 }}
+                  nestedScrollEnabled
+                  showsVerticalScrollIndicator={false}
+                >
+                  {order.items.map((item: any, idx: number) => (
+                    <OrderItemCard
+                      key={item._id || item.variantId || idx}
+                      item={item}
+                      index={idx}
+                      onPreviewPhoto={(it) => setPreviewItem(it)}
+                      showStatusBadge={false}
+                    />
+                  ))}
+                </ScrollView>
+              </View>
+            )}
+          </View>
+        )}
+
         <TouchableOpacity
           style={[styles.button, loading && { opacity: 0.6 }]}
           onPress={handleReachedCustomer}
@@ -169,6 +226,13 @@ export default function ReachDeliveryLocation({ onNext }: Props) {
           )}
         </TouchableOpacity>
       </View>
+
+      {/* Full Resolution Photo Inspection Modal */}
+      <ImagePreviewModal
+        visible={!!previewItem}
+        onClose={() => setPreviewItem(null)}
+        item={previewItem}
+      />
     </View>
   );
 }
@@ -255,5 +319,48 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
+  },
+  itemsCard: {
+    backgroundColor: "#f8fafc",
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+    padding: 12,
+    marginBottom: 16,
+  },
+  itemsHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  bagIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: "#ede9fe",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  itemsHeaderTitle: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#1e293b",
+  },
+  expandText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#4f46e5",
+  },
+  itemsListContainer: {
+    marginTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: "#e2e8f0",
+    paddingTop: 8,
+  },
+  tapHint: {
+    fontSize: 11,
+    color: "#64748b",
+    marginBottom: 8,
+    fontStyle: "italic",
   },
 });

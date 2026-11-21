@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { getSocket } from '../../config/socketConfig';
+import { getSocket, clearCurrentOrder, disconnectRiderSocket } from '../../config/socketConfig';
 
 import {
   View,
@@ -47,21 +47,19 @@ const ProfilePage = () => {
         style: 'destructive',
         onPress: async () => {
           try {
-            // 1️⃣ Disconnect socket if active
-            const socket = getSocket();
-            if (socket && socket.connected) {
-              socket.disconnect();
-              console.log('Socket disconnected successfully');
-            }
-  
+            // 1️⃣ Disconnect socket cleanly
+            disconnectRiderSocket();
+
             // 2️⃣ Clear storage & tracking
             await clearTrackingOnLogout();
+            await clearCurrentOrder();
             await SecureStore.deleteItemAsync('token');
             await SecureStore.deleteItemAsync('refreshToken');
             await SecureStore.deleteItemAsync('deliveryRiderId');
-  
+            await SecureStore.deleteItemAsync('isOnline');
+
             // 3️⃣ Navigate
-            console.log('User logged out and token deleted');
+            console.log('User logged out, tracking stopped, and tokens deleted');
             router.replace('/(auth)');
           } catch (error) {
             console.error('Error during logout:', error);
@@ -72,7 +70,7 @@ const ProfilePage = () => {
     ]);
   };
 
-  const ProfileItem = ({ label, value }) => (
+  const ProfileItem = ({ label, value }: { label: string; value?: string | null }) => (
     <View style={styles.profileItem}>
       <Text style={styles.label}>{label}</Text>
       <Text style={styles.value}>{value || '--'}</Text>
@@ -114,6 +112,67 @@ const ProfilePage = () => {
           <ProfileItem label="Assigned Zone" value={rider?.zoneName} />
           <ProfileItem label="Pincode" value={rider?.pincode} />
           <ProfileItem label="Status" value={rider?.status?.toUpperCase()} />
+        </View>
+
+        {/* Legal & Policies */}
+        <View style={styles.profileSection}>
+          <Text style={styles.sectionTitle}>Legal & Partner Policies</Text>
+
+          <TouchableOpacity
+            style={styles.legalItem}
+            onPress={() => router.push('/(profile)/terms?tab=terms')}
+          >
+            <View style={styles.legalIconContainer}>
+              <Ionicons name="document-text-outline" size={20} color="#2563EB" />
+            </View>
+            <View style={styles.legalTextContainer}>
+              <Text style={styles.legalItemTitle}>Partner Terms of Service</Text>
+              <Text style={styles.legalItemSubtitle}>Independent contractor terms & conditions</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.legalItem}
+            onPress={() => router.push('/(profile)/terms?tab=trybuy')}
+          >
+            <View style={styles.legalIconContainer}>
+              <Ionicons name="shirt-outline" size={20} color="#10B981" />
+            </View>
+            <View style={styles.legalTextContainer}>
+              <Text style={styles.legalItemTitle}>Try & Buy Delivery & Return Protocol</Text>
+              <Text style={styles.legalItemSubtitle}>Doorstep trial, inspection & photo proof rules</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.legalItem}
+            onPress={() => router.push('/(profile)/terms?tab=conduct')}
+          >
+            <View style={styles.legalIconContainer}>
+              <Ionicons name="shield-checkmark-outline" size={20} color="#F59E0B" />
+            </View>
+            <View style={styles.legalTextContainer}>
+              <Text style={styles.legalItemTitle}>Code of Conduct & Safety Guidelines</Text>
+              <Text style={styles.legalItemSubtitle}>Customer safety, zero harassment & road rules</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[styles.legalItem, { borderBottomWidth: 0 }]}
+            onPress={() => router.push('/(profile)/terms?tab=privacy')}
+          >
+            <View style={styles.legalIconContainer}>
+              <Ionicons name="location-outline" size={20} color="#8B5CF6" />
+            </View>
+            <View style={styles.legalTextContainer}>
+              <Text style={styles.legalItemTitle}>GPS & Location Privacy Policy</Text>
+              <Text style={styles.legalItemSubtitle}>How background location is used on active shifts</Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+          </TouchableOpacity>
         </View>
 
         {/* Action Buttons */}
@@ -288,7 +347,35 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontWeight: '600',
   },
+  legalItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: '#f0f0f0',
+  },
+  legalIconContainer: {
+    width: 36,
+    height: 36,
+    borderRadius: 18,
+    backgroundColor: '#F3F4F6',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 14,
+  },
+  legalTextContainer: {
+    flex: 1,
+  },
+  legalItemTitle: {
+    fontSize: 14,
+    fontWeight: '600',
+    color: '#1F2937',
+  },
+  legalItemSubtitle: {
+    fontSize: 11,
+    color: '#6B7280',
+    marginTop: 2,
+  },
 });
-
 
 export default ProfilePage;

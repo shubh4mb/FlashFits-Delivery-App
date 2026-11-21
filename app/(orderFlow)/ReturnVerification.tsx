@@ -137,24 +137,38 @@ const ReturnVerification: React.FC<ReturnVerificationProps> = ({ onNext, orderId
   // Amount to collect directly from customer:
   // If customer bought nothing -> direct cash to rider (deliveryFeeAmount or delivery+return+tip+waiting)
   // If customer bought >= 1 -> customer pays FlashFits online; rider only collects cash if delivery fee recovery is pending
-  const unpaidDeliveryCharge = (order?.originalDeliveryCharge ?? order?.deliveryCharge ?? 0);
-  const unpaidReturnCharge = (order?.originalReturnCharge ?? order?.returnCharge ?? 0);
+  const isFreeDelivery = Boolean(
+    order?.appliedOffers?.some((o: any) => o.freeDelivery) ||
+    order?.deliveryCharge === 0
+  );
+  const isFreeReturn = Boolean(
+    order?.appliedOffers?.some((o: any) => o.freeReturn || o.freeDelivery) ||
+    order?.returnCharge === 0
+  );
+  const isFreeWaiting = Boolean(
+    order?.appliedOffers?.some((o: any) => o.freeWaiting || o.freeDelivery)
+  );
+
+  const unpaidDeliveryCharge = isFreeDelivery ? 0 : (order?.originalDeliveryCharge ?? order?.deliveryCharge ?? 0);
+  const unpaidReturnCharge = isFreeReturn ? 0 : (order?.originalReturnCharge ?? order?.returnCharge ?? 0);
   const unpaidDeliveryTip = (order?.finalBilling?.deliveryTip ?? order?.deliveryTip ?? order?.tip ?? 0);
-  const overtimeCharge = (order?.finalBilling?.overtimePenalty ?? order?.overtimePenalty ?? 0);
+  const overtimeCharge = isFreeWaiting ? 0 : (order?.finalBilling?.overtimePenalty ?? order?.overtimePenalty ?? 0);
   const directRiderDue = isDeliveryFeePending 
     ? deliveryFeeAmount 
     : (!isCustomerBuyingAtLeastOne ? (unpaidDeliveryCharge + unpaidReturnCharge + unpaidDeliveryTip + overtimeCharge) : 0);
 
   const amountToCollect = !isPaidOnline ? directRiderDue : 0;
+  const totalDueAmount = !isCustomerBuyingAtLeastOne ? directRiderDue : (totalPayable > 0 ? totalPayable : directRiderDue);
+  const isZeroDue = totalDueAmount === 0 || (!isCustomerBuyingAtLeastOne && unpaidDeliveryCharge === 0 && unpaidReturnCharge === 0 && overtimeCharge === 0);
 
-  // Auto-mark payment as confirmed if no amount is due and already paid
+  // Auto-mark payment as confirmed if no amount is due or already paid
   useEffect(() => {
-    if (isPhotoVerified && !isPaymentConfirmed) {
-      if (amountToCollect === 0 && isPaidOnline) {
+    if (!isPaymentConfirmed) {
+      if (isPaidOnline || isZeroDue || amountToCollect === 0) {
         setIsPaymentConfirmed(true);
       }
     }
-  }, [isPhotoVerified, amountToCollect, isPaidOnline, isPaymentConfirmed]);
+  }, [amountToCollect, isPaidOnline, isZeroDue, isPaymentConfirmed]);
 
   // ───────────────────────────────────────────
   // 1. OTP Verification
@@ -170,7 +184,7 @@ const ReturnVerification: React.FC<ReturnVerificationProps> = ({ onNext, orderId
       await ReturnItemVerificationApi({ orderId: cleanId, otp: otp.trim() });
       setIsOtpVerified(true);
       setActiveStage(2);
-      Alert.alert('✓ OTP Verified', 'Return code verified successfully. Now capture return item photo.');
+      Alert.alert('✓ OTP Verified', 'Return code verified. Customer can now make payment on their app.');
     } catch (error: any) {
       console.error('Error verifying return OTP:', error);
       Alert.alert(
@@ -199,7 +213,7 @@ const ReturnVerification: React.FC<ReturnVerificationProps> = ({ onNext, orderId
   const handleCapturePhoto = async () => {
     if (cameraRef.current) {
       try {
-        const photo = await cameraRef.current.takePictureAsync({ quality: 0.8 });
+        const photo = await cameraRef.current.takePictureAsync({ quality: 0.6 });
         if (photo?.uri) {
           setCapturedImage(photo.uri);
           setCameraActive(false);
@@ -443,7 +457,7 @@ const ReturnVerification: React.FC<ReturnVerificationProps> = ({ onNext, orderId
                 <Text style={styles.cardSub}>
                   {isPhotoVerified
                     ? 'Photo captured and recorded'
-                    : (isOtpVerified ? 'Capture photo of returned clothes' : 'Locked until OTP is verified')}
+                    : (isOtpVerified ? 'Capture photo of returned clothes (customer can pay now)' : 'Locked until OTP is verified')}
                 </Text>
               </View>
             </View>
@@ -559,15 +573,15 @@ const ReturnVerification: React.FC<ReturnVerificationProps> = ({ onNext, orderId
         </View>
 
         {/* ─── STAGE 3: MONEY CONFIRMATION ─── */}
-        <View style={[styles.card, activeStage === 3 && styles.cardActive, isPaymentConfirmed && styles.cardCompleted, !isPhotoVerified && styles.cardLocked]}>
+        <View style={[styles.card, activeStage === 3 && styles.cardActive, isPaymentConfirmed && styles.cardCompleted, !isOtpVerified && styles.cardLocked]}>
           <TouchableOpacity
             style={styles.cardHeader}
-            onPress={() => isPhotoVerified && setActiveStage(3)}
-            disabled={!isPhotoVerified}
+            onPress={() => isOtpVerified && setActiveStage(3)}
+            disabled={!isOtpVerified}
             activeOpacity={0.8}
           >
             <View style={styles.cardHeaderLeft}>
-              <View style={[styles.stageBadge, isPaymentConfirmed ? styles.stageBadgeDone : (isPhotoVerified ? styles.stageBadgeActive : styles.stageBadgeLocked)]}>
+              <View style={[styles.stageBadge, isPaymentConfirmed ? styles.stageBadgeDone : (isOtpVerified ? styles.stageBadgeActive : styles.stageBadgeLocked)]}>
                 {isPaymentConfirmed ? (
                   <Ionicons name="checkmark" size={16} color="#fff" />
                 ) : (
@@ -579,7 +593,7 @@ const ReturnVerification: React.FC<ReturnVerificationProps> = ({ onNext, orderId
                 <Text style={styles.cardSub}>
                   {isPaymentConfirmed
                     ? 'Payment status confirmed'
-                    : (isPhotoVerified ? 'Collect cash / direct payment if due' : 'Locked until photo is captured')}
+                    : (isOtpVerified ? 'Collect cash / customer paying online' : 'Locked until OTP is verified')}
                 </Text>
               </View>
             </View>
@@ -590,64 +604,116 @@ const ReturnVerification: React.FC<ReturnVerificationProps> = ({ onNext, orderId
             )}
           </TouchableOpacity>
 
-          {isPhotoVerified && (activeStage === 3 || !isPaymentConfirmed) && (
+          {isOtpVerified && (activeStage === 3 || !isPaymentConfirmed) && (
             <View style={styles.cardBody}>
-              {isCustomerBuyingAtLeastOne && !isPaidOnline ? (
-                <View style={[styles.paymentBox, { borderColor: '#6366f1' }]}>
-                  <View style={styles.paymentHeader}>
-                    <View style={[styles.moneyCircle, { backgroundColor: '#ede9fe' }]}>
-                      <Ionicons name="phone-portrait" size={24} color="#6366f1" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={styles.paymentLabel}>Customer Paying FlashFits Online:</Text>
-                      <Text style={[styles.paymentAmount, { color: '#4f46e5' }]}>₹{totalPayable}</Text>
-                    </View>
-                  </View>
-                  <View style={[styles.paymentNote, { backgroundColor: '#f5f3ff', borderColor: '#c7d2fe' }]}>
-                    <Ionicons name="information-circle" size={16} color="#6366f1" />
-                    <Text style={[styles.paymentNoteText, { color: '#4338ca' }]}>
-                      Customer kept {acceptedItems.length} item(s). Payment is being made online to FlashFits (including delivery fee & tip). Waiting for confirmation...
+              {isZeroDue || (amountToCollect === 0 && !isPaidOnline) ? (
+                <View style={styles.freeDeliveryBox}>
+                  <Ionicons name="checkmark-circle-outline" size={32} color="#10B981" />
+                  <View style={{ flex: 1, marginLeft: 12 }}>
+                    <Text style={styles.freeDeliveryTitle}>No Payment Required</Text>
+                    <Text style={styles.freeDeliverySub}>
+                      Delivery fee is waived or prepaid (₹0 Due). No cash collection required from customer.
                     </Text>
                   </View>
                 </View>
-              ) : amountToCollect > 0 ? (
-                <View style={styles.paymentBox}>
+              ) : isPaidOnline ? (
+                <View style={styles.freeDeliveryBox}>
+                  <Ionicons name="checkmark-circle-outline" size={32} color="#10B981" />
+                  <View style={{ flex: 1, marginLeft: 12 }}>
+                    <Text style={styles.freeDeliveryTitle}>Payment Received Online</Text>
+                    <Text style={styles.freeDeliverySub}>
+                      Customer paid online via Razorpay. No cash collection required.
+                    </Text>
+                  </View>
+                </View>
+              ) : !isCustomerBuyingAtLeastOne ? (
+                /* When all items are returned, customer pays rider directly */
+                <View style={[styles.paymentBox, { borderColor: '#10b981', backgroundColor: '#ecfdf5' }]}>
                   <View style={styles.paymentHeader}>
-                    <View style={styles.moneyCircle}>
-                      <MaterialCommunityIcons name="currency-inr" size={26} color="#D97706" />
+                    <View style={[styles.moneyCircle, { backgroundColor: '#d1fae5' }]}>
+                      <Ionicons name="cash" size={24} color="#059669" />
                     </View>
                     <View style={{ flex: 1 }}>
-                      <Text style={styles.paymentLabel}>Amount to Collect Directly:</Text>
-                      <Text style={styles.paymentAmount}>₹{amountToCollect}</Text>
+                      <Text style={[styles.paymentLabel, { color: '#065f46' }]}>Collect Directly from Customer:</Text>
+                      <Text style={[styles.paymentAmount, { color: '#047857' }]}>
+                        ₹{totalDueAmount}
+                      </Text>
                     </View>
                   </View>
 
-                  <View style={styles.paymentNote}>
-                    <Ionicons name="information-circle" size={16} color="#D97706" />
-                    <Text style={styles.paymentNoteText}>
-                      Customer returned all items. Please collect the delivery & return fee directly from the customer.
+                  <View style={[styles.paymentNote, { backgroundColor: '#f0fdf4', borderColor: '#bbf7d0' }]}>
+                    <Ionicons name="information-circle" size={16} color="#059669" />
+                    <Text style={[styles.paymentNoteText, { color: '#065f46' }]}>
+                      Customer is returning all items. Please collect ₹{totalDueAmount} directly in Cash or via UPI QR.
                     </Text>
                   </View>
 
                   {!isPaymentConfirmed ? (
                     <TouchableOpacity
-                      style={[styles.actionBtn, { backgroundColor: '#10B981' }, isConfirmingPayment && styles.actionBtnDisabled]}
+                      style={[styles.secondaryBtn, { marginTop: 10, backgroundColor: '#059669', borderColor: '#059669' }]}
                       onPress={handleConfirmCashCollection}
                       disabled={isConfirmingPayment}
                     >
                       {isConfirmingPayment ? (
                         <ActivityIndicator color="#fff" size="small" />
                       ) : (
-                        <>
-                          <Ionicons name="cash" size={20} color="#fff" />
-                          <Text style={styles.actionBtnText}>Confirm I Received ₹{amountToCollect}</Text>
-                        </>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Ionicons name="checkmark-circle" size={18} color="#fff" />
+                          <Text style={[styles.secondaryBtnText, { fontSize: 13, color: '#fff', fontWeight: '800' }]}>
+                            ✓ Confirm Cash / UPI Collected (₹{totalDueAmount})
+                          </Text>
+                        </View>
                       )}
                     </TouchableOpacity>
                   ) : (
                     <View style={styles.successBanner}>
                       <Ionicons name="checkmark-circle" size={20} color="#10B981" />
-                      <Text style={styles.successBannerText}>Payment of ₹{amountToCollect} Recorded</Text>
+                      <Text style={styles.successBannerText}>Payment Confirmed</Text>
+                    </View>
+                  )}
+                </View>
+              ) : (totalPayable > 0 || directRiderDue > 0) ? (
+                <View style={[styles.paymentBox, { borderColor: '#6366f1' }]}>
+                  <View style={styles.paymentHeader}>
+                    <View style={[styles.moneyCircle, { backgroundColor: '#ede9fe' }]}>
+                      <Ionicons name="phone-portrait" size={24} color="#6366f1" />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.paymentLabel}>Customer Paying Online (Razorpay):</Text>
+                      <Text style={[styles.paymentAmount, { color: '#4f46e5' }]}>
+                        ₹{totalPayable > 0 ? totalPayable : directRiderDue}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={[styles.paymentNote, { backgroundColor: '#f5f3ff', borderColor: '#c7d2fe' }]}>
+                    <Ionicons name="information-circle" size={16} color="#6366f1" />
+                    <Text style={[styles.paymentNoteText, { color: '#4338ca' }]}>
+                      Customer is completing payment online via Razorpay on their app. This card will automatically confirm once paid.
+                    </Text>
+                  </View>
+
+                  {!isPaymentConfirmed ? (
+                    <TouchableOpacity
+                      style={[styles.secondaryBtn, { marginTop: 10, borderColor: '#e2e8f0', borderWidth: 1 }]}
+                      onPress={handleConfirmCashCollection}
+                      disabled={isConfirmingPayment}
+                    >
+                      {isConfirmingPayment ? (
+                        <ActivityIndicator color="#64748b" size="small" />
+                      ) : (
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          <Ionicons name="cash-outline" size={18} color="#64748b" />
+                          <Text style={[styles.secondaryBtnText, { fontSize: 13 }]}>
+                            💵 Or Confirm Cash Received (₹{totalPayable > 0 ? totalPayable : directRiderDue})
+                          </Text>
+                        </View>
+                      )}
+                    </TouchableOpacity>
+                  ) : (
+                    <View style={styles.successBanner}>
+                      <Ionicons name="checkmark-circle" size={20} color="#10B981" />
+                      <Text style={styles.successBannerText}>Payment Confirmed</Text>
                     </View>
                   )}
                 </View>
@@ -655,11 +721,9 @@ const ReturnVerification: React.FC<ReturnVerificationProps> = ({ onNext, orderId
                 <View style={styles.freeDeliveryBox}>
                   <Ionicons name="checkmark-circle-outline" size={32} color="#10B981" />
                   <View style={{ flex: 1, marginLeft: 12 }}>
-                    <Text style={styles.freeDeliveryTitle}>No Cash Collection Required</Text>
+                    <Text style={styles.freeDeliveryTitle}>No Payment Required</Text>
                     <Text style={styles.freeDeliverySub}>
-                      {isPaidOnline
-                        ? 'Customer paid online via FlashFits. You do not need to collect cash.'
-                        : 'Delivery fee is waived or prepaid. You do not need to collect any money from the customer.'}
+                      Delivery fee is waived or prepaid. You do not need to collect any money from the customer.
                     </Text>
                   </View>
                 </View>

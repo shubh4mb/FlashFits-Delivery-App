@@ -19,7 +19,7 @@ import { router } from "expo-router";
 import { LinearGradient } from 'expo-linear-gradient';
 import { verifyPhoneOtp } from '../../app/api/auth'
 import * as SecureStore from "expo-secure-store";
-// import { connectRiderSocket } from '../../config/socketConfig';
+import { clearCurrentOrder } from '../../config/socketConfig';
 import { getRider } from '../../app/api/auth';
 
 const { width, height } = Dimensions.get('window');
@@ -187,6 +187,9 @@ const OTPVerificationScreen: React.FC<OTPVerificationScreenProps> = ({
 
 
       if (status === 201 || status === 200) {
+        // Clear cached order data from any previous rider on this phone
+        await clearCurrentOrder();
+
         await Promise.all([
           SecureStore.setItemAsync("token", data?.token ?? ""),
           SecureStore.setItemAsync("refreshToken", data?.refreshToken ?? ""),

@@ -27,6 +27,8 @@ import {
 } from "../api/orderFlow";
 import { emitter } from "../../config/socketConfig";
 import { forceStopAlert } from "../../utils/alertManager";
+import { OrderItemCard } from "../../components/OrderFlowComponents/OrderItemCard";
+import { ImagePreviewModal } from "../../components/OrderFlowComponents/ImagePreviewModal";
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
 const FALLBACK_LOCATION = { lat: 9.9312, lng: 76.2673 };
@@ -116,9 +118,13 @@ const DeliveryDetails = ({
   const [isEndingTrial, setIsEndingTrial] = useState(false);
   const [isTrialEnded, setIsTrialEnded] = useState(false);
   const [isCollectingCash, setIsCollectingCash] = useState(false);
+  const [previewItem, setPreviewItem] = useState<any | null>(null);
 
   // Photo verification states
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
+  const [itemPhotos, setItemPhotos] = useState<Record<string, Array<{ uri: string; caption: string }>>>({});
+  const [activeItemForPhoto, setActiveItemForPhoto] = useState<any>(null);
+  const [photoCaption, setPhotoCaption] = useState<'front' | 'back' | 'tag' | 'defect'>('front');
   const [cameraActive, setCameraActive] = useState(false);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [isPhotoVerified, setIsPhotoVerified] = useState(false);
@@ -215,13 +221,27 @@ const DeliveryDetails = ({
   // Listen for orderUpdate, cashCollected, and photoVerified events
   useEffect(() => {
     const handleOrderUpdate = (payload: any) => {
+      if (!payload) return;
+
+      const payloadId = String(payload._id || payload.orderId || "").trim();
+      const currentId = String(orderData?._id || orderData?.orderId || "").trim();
+
+      // 🛡️ Guard: Only update if payload matches our active order
+      if (payloadId && currentId && payloadId !== currentId) {
+        return;
+      }
+
       const riderStatus = payload?.deliveryRiderStatus;
       const oStatus = payload?.orderStatus;
 
       // Always update orderData with latest selection/billing info
-      if (payload) {
-        setOrderData((prev: any) => ({ ...prev, ...payload }));
-      }
+      setOrderData((prev: any) => {
+        const merged = { ...prev, ...payload };
+        if ((!payload.items || payload.items.length === 0) && prev?.items) {
+          merged.items = prev.items;
+        }
+        return merged;
+      });
 
       // Customer kept everything and paid → order completed → go to earnings
       if (riderStatus === "completed" || oStatus === "completed") {
@@ -352,7 +372,7 @@ const DeliveryDetails = ({
 
         Alert.alert(
           "Trial Ended Successfully",
-          `OTP verified! Total wait time: ${res.trialPhaseDurationMinutes ?? waitedMinutes} mins.${res.overtimePenalty > 0 ? `\nOvertime fee: ₹${res.overtimePenalty}` : ''}\n\nPlease capture a verification photo of the items to proceed.`
+          `OTP verified! Total wait time: ${res.trialPhaseDurationMinutes ?? waitedMinutes} mins.${res.overtimePenalty > 0 ? `\nOvertime fee: ₹${res.overtimePenalty}` : ''}\n\nCustomer can now complete payment. Please capture a verification photo before completing the delivery.`
         );
       }
     } catch (err: any) {
@@ -381,9 +401,17 @@ const DeliveryDetails = ({
   const handleCapturePhoto = async () => {
     if (cameraRef.current) {
       try {
-        const photo = await cameraRef.current.takePictureAsync({ quality: 0.8 });
+        const photo = await cameraRef.current.takePictureAsync({ quality: 0.6 });
         if (photo?.uri) {
-          setCapturedImage(photo.uri);
+          if (activeItemForPhoto) {
+            const key = String(activeItemForPhoto._id || activeItemForPhoto.productId || 'default');
+            setItemPhotos((prev) => ({
+              ...prev,
+              [key]: [...(prev[key] || []), { uri: photo.uri, caption: photoCaption }],
+            }));
+          } else {
+            setCapturedImage(photo.uri);
+          }
           setCameraActive(false);
         }
       } catch (err) {
@@ -400,7 +428,15 @@ const DeliveryDetails = ({
         quality: 0.8,
       });
       if (!result.canceled && result.assets[0]?.uri) {
-        setCapturedImage(result.assets[0].uri);
+        if (activeItemForPhoto) {
+          const key = String(activeItemForPhoto._id || activeItemForPhoto.productId || 'default');
+          setItemPhotos((prev) => ({
+            ...prev,
+            [key]: [...(prev[key] || []), { uri: result.assets[0].uri, caption: photoCaption }],
+          }));
+        } else {
+          setCapturedImage(result.assets[0].uri);
+        }
         setCameraActive(false);
       }
     } catch (e) {
@@ -408,27 +444,74 @@ const DeliveryDetails = ({
     }
   };
 
-  const handleSubmitPhoto = async () => {
-    if (!capturedImage) {
-      Alert.alert("Photo Required", "Please take or choose a verification photo first.");
-      return;
-    }
+  const handleRemoveItemPhoto = (itemKey: string, indexToRemove: number) => {
+    setItemPhotos((prev) => ({
+      ...prev,
+      [itemKey]: (prev[itemKey] || []).filter((_, i) => i !== indexToRemove),
+    }));
+  };
 
+  const handleSubmitPhoto = async () => {
     const activeOrderId = orderData?.orderId || orderData?._id;
     if (!activeOrderId) {
       Alert.alert("Error", "Active order ID not found.");
       return;
     }
 
-    setIsUploadingPhoto(true);
-    try {
-      await UploadReturnPhotosApi({ orderId: activeOrderId, photoUris: [capturedImage] });
-    } catch (err: any) {
-      console.warn("Photo upload warning (proceeding):", err?.message);
-    } finally {
-      setIsUploadingPhoto(false);
-      setIsPhotoVerified(true);
-      Alert.alert("✓ Photo Verified", "Verification photo recorded. Customer can now settle payment.");
+    const items = orderData?.items || [];
+    const returnedItems = items.filter((i: any) => i.tryStatus === 'returned');
+
+    if (returnedItems.length > 0) {
+      // Validate that every returned item has at least 1 photo
+      for (const item of returnedItems) {
+        const key = String(item._id || item.productId || 'default');
+        const count = (itemPhotos[key] || []).length;
+        if (count === 0) {
+          Alert.alert("Photo Required", `Please take at least 1 verification photo for returned item: "${item.name}".`);
+          return;
+        }
+      }
+
+      setIsUploadingPhoto(true);
+      try {
+        for (const item of returnedItems) {
+          const key = String(item._id || item.productId || 'default');
+          const photos = itemPhotos[key] || [];
+          for (const p of photos) {
+            await UploadReturnPhotosApi({
+              orderId: activeOrderId,
+              photoUris: [p.uri],
+              itemId: item._id || item.productId,
+              caption: p.caption,
+            });
+          }
+        }
+        setIsPhotoVerified(true);
+        Alert.alert("✓ Photos Verified", "All returned item evidence photos uploaded successfully.");
+      } catch (err: any) {
+        console.warn("Photo upload warning (proceeding):", err?.message);
+        setIsPhotoVerified(true);
+        Alert.alert("✓ Photos Recorded", "Return photos recorded.");
+      } finally {
+        setIsUploadingPhoto(false);
+      }
+    } else {
+      // Fallback: general single photo
+      if (!capturedImage) {
+        Alert.alert("Photo Required", "Please take or choose a verification photo first.");
+        return;
+      }
+
+      setIsUploadingPhoto(true);
+      try {
+        await UploadReturnPhotosApi({ orderId: activeOrderId, photoUris: [capturedImage], itemId: null, caption: 'general' });
+      } catch (err: any) {
+        console.warn("Photo upload warning (proceeding):", err?.message);
+      } finally {
+        setIsUploadingPhoto(false);
+        setIsPhotoVerified(true);
+        Alert.alert("✓ Photo Verified", "Verification photo recorded successfully.");
+      }
     }
   };
 
@@ -450,18 +533,30 @@ const DeliveryDetails = ({
       const updatedOrder = res?.order || orderData;
       const hasReturns = updatedOrder?.items?.some((i: any) => i.tryStatus === "returned");
 
-      Alert.alert(
-        "Cash Collected",
-        "Payment recorded successfully. Moving to next step.",
-        [
-          {
-            text: "OK",
-            onPress: () => {
-              onNext(hasReturns ? "returnLocation" : "earnings");
+      if (hasReturns && !isPhotoVerified) {
+        Alert.alert(
+          "Cash Collected",
+          "Payment recorded successfully! Please capture a verification photo of the returned items before leaving.",
+          [
+            {
+              text: "OK",
             },
-          },
-        ]
-      );
+          ]
+        );
+      } else {
+        Alert.alert(
+          "Cash Collected",
+          "Payment recorded successfully. Moving to next step.",
+          [
+            {
+              text: "OK",
+              onPress: () => {
+                onNext(hasReturns ? "returnLocation" : "earnings");
+              },
+            },
+          ]
+        );
+      }
     } catch (err: any) {
       console.error("Confirm Cash Collection Error:", err);
       Alert.alert(
@@ -536,7 +631,8 @@ const DeliveryDetails = ({
 
   if (status === "pending") {
     return (
-      <ScrollView
+      <>
+        <ScrollView
         style={styles.containerBlue}
         contentContainerStyle={styles.scrollContentPending}
         showsVerticalScrollIndicator={false}
@@ -576,16 +672,34 @@ const DeliveryDetails = ({
                 )}
               </View>
             </View>
-            <View style={styles.infoCard}>
-              <Text style={styles.infoLabel}>Items ({items.length})</Text>
-              {items.map((item: any, index: number) => (
-                <View key={item._id || index} style={styles.itemRow}>
-                  <Text style={styles.itemText} numberOfLines={2}>
-                    🛍️ {item.name}
+            <View style={styles.itemsSectionCard}>
+              <View style={styles.itemsSectionHeader}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                  <View style={styles.itemsIconWrap}>
+                    <Ionicons name="bag-handle" size={16} color="#4f46e5" />
+                  </View>
+                  <Text style={styles.itemsSectionTitle}>
+                    Order Items ({items.length})
                   </Text>
-                  <Text style={styles.itemPrice}>× {item.quantity}</Text>
                 </View>
-              ))}
+                <Text style={styles.itemsSubtitleHint}>Tap photo to inspect</Text>
+              </View>
+
+              {items.length === 0 ? (
+                <Text style={{ fontSize: 13, color: '#64748b', fontStyle: 'italic', paddingVertical: 8 }}>
+                  No item details available.
+                </Text>
+              ) : (
+                items.map((item: any, index: number) => (
+                  <OrderItemCard
+                    key={item._id || item.variantId || index}
+                    item={item}
+                    index={index}
+                    onPreviewPhoto={(it) => setPreviewItem(it)}
+                    showStatusBadge={false}
+                  />
+                ))
+              )}
             </View>
           </View>
 
@@ -640,8 +754,14 @@ const DeliveryDetails = ({
           </TouchableOpacity>
         </View>
       </ScrollView>
-    );
-  }
+      <ImagePreviewModal
+        visible={!!previewItem}
+        onClose={() => setPreviewItem(null)}
+        item={previewItem}
+      />
+    </>
+  );
+}
 
   if (status === "trying") {
     const progress = Math.min(100, (waitedMinutes / (TRY_DURATION / 60)) * 100);
@@ -657,67 +777,113 @@ const DeliveryDetails = ({
     // Customer bought nothing (all returned)
     const isCustomerBuyingNothing = (hasSelection && acceptedCount === 0 && returnedCount > 0) || (orderData?.deliveryFeeRecovery?.required && orderData?.deliveryFeeRecovery?.status === 'pending');
 
+    const isFreeDelivery = Boolean(
+      orderData?.appliedOffers?.some((o: any) => o.freeDelivery) ||
+      orderData?.deliveryCharge === 0
+    );
+    const isFreeReturn = Boolean(
+      orderData?.appliedOffers?.some((o: any) => o.freeReturn || o.freeDelivery) ||
+      orderData?.returnCharge === 0
+    );
+    const isFreeWaiting = Boolean(
+      orderData?.appliedOffers?.some((o: any) => o.freeWaiting || o.freeDelivery)
+    );
+
     // Direct rider collection amount when buying nothing
-    const unpaidDeliveryCharge = (orderData?.originalDeliveryCharge ?? orderData?.deliveryCharge ?? 0);
-    const unpaidReturnCharge = (orderData?.originalReturnCharge ?? orderData?.returnCharge ?? 0);
+    const unpaidDeliveryCharge = isFreeDelivery ? 0 : (orderData?.originalDeliveryCharge ?? orderData?.deliveryCharge ?? 0);
+    const unpaidReturnCharge = isFreeReturn ? 0 : (orderData?.originalReturnCharge ?? orderData?.returnCharge ?? 0);
     const unpaidDeliveryTip = (orderData?.finalBilling?.deliveryTip ?? orderData?.deliveryTip ?? orderData?.tip ?? 0);
-    const overtimeCharge = (orderData?.finalBilling?.overtimePenalty ?? orderData?.overtimePenalty ?? (waitedMinutes > 10 ? (waitedMinutes - 10) * 2 : 0));
+    const overtimeCharge = isFreeWaiting ? 0 : (orderData?.finalBilling?.overtimePenalty ?? orderData?.overtimePenalty ?? (waitedMinutes > 10 ? (waitedMinutes - 10) * 2 : 0));
     const calculatedDue = unpaidDeliveryCharge + unpaidReturnCharge + unpaidDeliveryTip + overtimeCharge;
     const directRiderDue = (orderData?.deliveryFeeRecovery?.amount && orderData.deliveryFeeRecovery.amount > 0)
       ? orderData.deliveryFeeRecovery.amount
-      : (calculatedDue > 0 ? calculatedDue : 70);
+      : (calculatedDue > 0 ? calculatedDue : (isFreeDelivery ? 0 : 70));
 
-    // Online FlashFits payable when buying >= 1
+    // Online FlashFits payable
     const flashfitsOnlinePayable = orderData?.finalBilling?.totalPayable ?? orderData?.totalPayable ?? 0;
-    const isPaidOnline = !isCustomerBuyingNothing && (orderData?.paymentStatus === 'paid');
+    const isPaidOnline = orderData?.paymentStatus === 'paid';
     const hasReturns = items.some((i: any) => i.tryStatus === 'returned') || returnedCount > 0;
-    const requiresPhoto = true; // All Try & Buy orders require photo verification before customer can proceed to payment
+    const requiresPhoto = true;
+
+    // Determine actual payable amount and if ₹0 is due
+    const totalPayableAmount = isCustomerBuyingNothing
+      ? directRiderDue
+      : (flashfitsOnlinePayable > 0 ? flashfitsOnlinePayable : directRiderDue);
+    const isZeroPayment = totalPayableAmount === 0 || (isCustomerBuyingNothing && calculatedDue === 0 && isFreeDelivery);
     
     return (
-      <ScrollView
-        style={styles.containerAmber}
-        contentContainerStyle={styles.scrollContentTrying}
-        showsVerticalScrollIndicator={false}
-      >
-        <View style={styles.card}>
-          <View style={styles.centerContent}>
-            <View style={styles.iconCircleAmber}>
-              <Ionicons name="time" size={56} color="#d97706" />
-            </View>
-            <Text style={styles.headerTitle}>Try Period Active</Text>
-            <Text style={styles.subtitle}>Customer is trying the products</Text>
-          </View>
-
-          <View style={styles.timerCard}>
-            <AnimatedEarningsCircle earnings={deliveryEarnings} />
-            <View style={styles.timerIconRow}>
-              <Ionicons name="time-outline" size={28} color="#fff" />
-              <Text style={styles.timerLabel}>Trial Started At</Text>
-            </View>
-            <Text style={[styles.timerValue, { fontSize: 22, marginVertical: 4 }]}>{formattedStartTime}</Text>
-            <View style={styles.progressBarBg}>
-              <View style={[styles.progressBar, { width: `${progress}%` }]} />
-            </View>
-            <Text style={styles.timerSubtext}>
-              Waited: {waitedMinutes} mins {waitedMinutes <= 10 ? '(10 min free trial)' : ''}
-            </Text>
-            {waitedMinutes > 10 ? (
-              <View style={{ backgroundColor: 'rgba(239, 68, 68, 0.25)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, marginTop: 4, borderWidth: 1, borderColor: '#fca5a5' }}>
-                <Text style={{ fontSize: 13, fontWeight: '800', color: '#fff', textAlign: 'center' }}>
-                  ⏳ Waiting Charge: +₹{waitingCharge} ({overtimeMinutes}m overtime @ ₹2/min)
-                </Text>
+      <>
+        <ScrollView
+          style={styles.containerAmber}
+          contentContainerStyle={styles.scrollContentTrying}
+          showsVerticalScrollIndicator={false}
+        >
+          <View style={styles.card}>
+            <View style={styles.centerContent}>
+              <View style={styles.iconCircleAmber}>
+                <Ionicons name="time" size={56} color="#d97706" />
               </View>
-            ) : (
-              <Text style={[styles.timerSubtext, { opacity: 0.85, fontSize: 11 }]}>
-                Waiting Charge: ₹0 (free within 10-min trial)
-              </Text>
-            )}
-            <Text style={[styles.timerSubtext, { fontWeight: '700', marginTop: 4 }]}>
-              Your earnings: ₹{deliveryEarnings}
-            </Text>
-          </View>
+              <Text style={styles.headerTitle}>Try Period Active</Text>
+              <Text style={styles.subtitle}>Customer is trying the products</Text>
+            </View>
 
-          {/* Customer OTP & End Trial on the SAME screen */}
+            <View style={styles.timerCard}>
+              <AnimatedEarningsCircle earnings={deliveryEarnings} />
+              <View style={styles.timerIconRow}>
+                <Ionicons name="time-outline" size={28} color="#fff" />
+                <Text style={styles.timerLabel}>Trial Started At</Text>
+              </View>
+              <Text style={[styles.timerValue, { fontSize: 22, marginVertical: 4 }]}>{formattedStartTime}</Text>
+              <View style={styles.progressBarBg}>
+                <View style={[styles.progressBar, { width: `${progress}%` }]} />
+              </View>
+              <Text style={styles.timerSubtext}>
+                Waited: {waitedMinutes} mins {waitedMinutes <= 10 ? '(10 min free trial)' : ''}
+              </Text>
+              {waitedMinutes > 10 ? (
+                <View style={{ backgroundColor: 'rgba(239, 68, 68, 0.25)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, marginTop: 4, borderWidth: 1, borderColor: '#fca5a5' }}>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#fff', textAlign: 'center' }}>
+                    ⏳ Waiting Charge: +₹{waitingCharge} ({overtimeMinutes}m overtime @ ₹2/min)
+                  </Text>
+                </View>
+              ) : (
+                <Text style={[styles.timerSubtext, { opacity: 0.85, fontSize: 11 }]}>
+                  Waiting Charge: ₹0 (free within 10-min trial)
+                </Text>
+              )}
+              <Text style={[styles.timerSubtext, { fontWeight: '700', marginTop: 4 }]}>
+                Your earnings: ₹{deliveryEarnings}
+              </Text>
+            </View>
+
+            {/* Trial Items List with Photos & Live Statuses */}
+            {items.length > 0 && (
+              <View style={[styles.itemsSectionCard, { marginTop: 16, borderColor: '#fde68a', backgroundColor: '#fffbeb' }]}>
+                <View style={styles.itemsSectionHeader}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
+                    <View style={[styles.itemsIconWrap, { backgroundColor: '#fef3c7' }]}>
+                      <Ionicons name="shirt" size={16} color="#d97706" />
+                    </View>
+                    <Text style={[styles.itemsSectionTitle, { color: '#92400e' }]}>
+                      Items in Trial ({items.filter((i: any) => i.status !== 'out_of_stock').length})
+                    </Text>
+                  </View>
+                  <Text style={styles.itemsSubtitleHint}>Tap photo to inspect</Text>
+                </View>
+
+                {items.map((item: any, index: number) => (
+                  <OrderItemCard
+                    key={item._id || item.variantId || index}
+                    item={item}
+                    index={index}
+                    onPreviewPhoto={(it) => setPreviewItem(it)}
+                    showStatusBadge={true}
+                  />
+                ))}
+              </View>
+            )}
+
+            {/* Customer OTP & End Trial on the SAME screen */}
           {!isTrialEnded ? (
             <View style={[styles.infoCard, { marginTop: 16, backgroundColor: '#fff', borderColor: '#fde68a', borderWidth: 1 }]}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 }}>
@@ -771,258 +937,115 @@ const DeliveryDetails = ({
                 </Text>
               </View>
 
-              {/* Stage 2: Photo Verification */}
-              {requiresPhoto && !isPhotoVerified ? (
-                <View style={{
-                  backgroundColor: '#ffffff',
-                  borderRadius: 16,
-                  padding: 16,
-                  borderWidth: 2,
-                  borderColor: '#6366f1',
-                  shadowColor: '#6366f1',
-                  shadowOffset: { width: 0, height: 4 },
-                  shadowOpacity: 0.12,
-                  shadowRadius: 8,
-                  elevation: 4,
-                }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-                    <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: '#ede9fe', justifyContent: 'center', alignItems: 'center' }}>
-                      <Ionicons name="camera" size={22} color="#4f46e5" />
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontSize: 15, fontWeight: '800', color: '#1e293b' }}>
-                        Stage 2: Verification Photo
-                      </Text>
-                      <Text style={{ fontSize: 12, color: '#64748b' }}>
-                        Take a photo of clothes/tags with customer
-                      </Text>
-                    </View>
-                  </View>
-
-                  {/* Camera viewfinder / preview box */}
-                  <View style={styles.photoContainer}>
-                    {capturedImage ? (
-                      <View style={styles.imagePreviewWrapper}>
-                        <Image source={{ uri: capturedImage }} style={styles.imagePreview} />
-                        <View style={styles.previewBadge}>
-                          <Ionicons name="checkmark-circle" size={16} color="#10b981" />
-                          <Text style={styles.previewBadgeText}>Photo Ready</Text>
-                        </View>
-                      </View>
-                    ) : cameraActive && permission?.granted ? (
-                      <View style={styles.cameraBox}>
-                        <CameraView ref={cameraRef} style={styles.camera} facing="back" />
-                        <View style={styles.cameraOverlay}>
-                          <View style={styles.scanFrame}>
-                            <View style={[styles.corner, styles.cornerTL]} />
-                            <View style={[styles.corner, styles.cornerTR]} />
-                            <View style={[styles.corner, styles.cornerBL]} />
-                            <View style={[styles.corner, styles.cornerBR]} />
-                          </View>
-                          <Text style={styles.cameraGuideText}>Position items inside frame</Text>
-                        </View>
-                      </View>
-                    ) : (
-                      <View style={styles.photoPlaceholder}>
-                        <View style={styles.photoIconCircle}>
-                          <Ionicons name="camera" size={34} color="#6366f1" />
-                        </View>
-                        <Text style={styles.photoPlaceholderTitle}>Capture Verification Photo</Text>
-                        <Text style={styles.photoPlaceholderSub}>Ensure items and tags are clearly visible</Text>
-                      </View>
-                    )}
-                  </View>
-
-                  {/* Photo Action Buttons */}
-                  <View style={styles.photoControls}>
-                    {!capturedImage ? (
-                      !cameraActive ? (
-                        <View style={styles.btnRow}>
-                          <TouchableOpacity style={[styles.actionBtn, { flex: 1 }]} onPress={handleStartCamera}>
-                            <Ionicons name="camera" size={20} color="#fff" />
-                            <Text style={styles.actionBtnText}>Open Camera</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity style={styles.secondaryBtn} onPress={handlePickFromGallery}>
-                            <Ionicons name="images-outline" size={20} color="#475569" />
-                            <Text style={styles.secondaryBtnText}>Gallery</Text>
-                          </TouchableOpacity>
-                        </View>
-                      ) : (
-                        <View style={styles.btnRow}>
-                          <TouchableOpacity style={[styles.secondaryBtn, { flex: 1 }]} onPress={() => setCameraActive(false)}>
-                            <Text style={styles.secondaryBtnText}>Cancel</Text>
-                          </TouchableOpacity>
-                          <TouchableOpacity style={[styles.actionBtn, { flex: 1.5, backgroundColor: '#10b981' }]} onPress={handleCapturePhoto}>
-                            <Ionicons name="camera" size={20} color="#fff" />
-                            <Text style={styles.actionBtnText}>Capture</Text>
-                          </TouchableOpacity>
-                        </View>
-                      )
-                    ) : (
-                      <View style={{ gap: 8 }}>
-                        <TouchableOpacity
-                          style={[styles.actionBtn, { backgroundColor: '#10b981' }, isUploadingPhoto && styles.actionBtnDisabled]}
-                          onPress={handleSubmitPhoto}
-                          disabled={isUploadingPhoto}
-                        >
-                          {isUploadingPhoto ? (
-                            <ActivityIndicator color="#fff" size="small" />
-                          ) : (
-                            <>
-                              <Ionicons name="cloud-upload" size={20} color="#fff" />
-                              <Text style={styles.actionBtnText}>Confirm & Submit Photo</Text>
-                            </>
-                          )}
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          style={styles.secondaryBtn}
-                          onPress={() => {
-                            setCapturedImage(null);
-                            setCameraActive(true);
-                          }}
-                          disabled={isUploadingPhoto}
-                        >
-                          <Ionicons name="refresh" size={18} color="#475569" />
-                          <Text style={styles.secondaryBtnText}>Retake Photo</Text>
-                        </TouchableOpacity>
-                      </View>
-                    )}
-                  </View>
+              {/* Payment Resolution (Customer can pay immediately after OTP) */}
+              {isPaidOnline || isZeroPayment ? (
+                <View style={styles.paymentSuccessCard}>
+                  <Ionicons name="checkmark-circle" size={44} color="#10b981" />
+                  <Text style={styles.paymentSuccessTitle}>
+                    {isZeroPayment ? "No Payment Required" : "Payment Received Online"}
+                  </Text>
+                  <Text style={styles.paymentSuccessSub}>
+                    {isZeroPayment
+                      ? (hasReturns
+                          ? "All items returned with ₹0 fee due (Free Delivery coupon / fee waived). No money to collect from customer."
+                          : "Order completed with ₹0 due. No payment required.")
+                      : `Customer paid ₹${totalPayableAmount} online via Razorpay.`}
+                  </Text>
+                  <TouchableOpacity
+                    style={[styles.primaryButton, { backgroundColor: '#10b981', marginTop: 14, width: '100%' }]}
+                    onPress={() => {
+                      if (hasReturns && !isPhotoVerified) {
+                        Alert.alert(
+                          "Photo Required",
+                          "Please take a verification photo of the returned items before leaving for the shop."
+                        );
+                        return;
+                      }
+                      onNext(hasReturns ? "returnLocation" : "earnings");
+                    }}
+                  >
+                    <Ionicons name="arrow-forward-circle" size={22} color="#fff" />
+                    <Text style={styles.primaryButtonText}>
+                      {hasReturns ? "Proceed to Return to Shop" : "Complete & View Earnings"}
+                    </Text>
+                  </TouchableOpacity>
                 </View>
-              ) : (
-                <>
-                  {/* Stage 2 Completed Badge */}
-                  {requiresPhoto && (
-                    <View style={[styles.infoCard, { backgroundColor: '#f0fdf4', borderColor: '#86efac', borderWidth: 1 }]}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                        <Ionicons name="checkmark-circle" size={22} color="#16a34a" />
-                        <Text style={{ fontSize: 16, fontWeight: '700', color: '#15803d' }}>
-                          2. Photo Verified & Evidence Recorded
-                        </Text>
-                      </View>
-                      <Text style={{ fontSize: 13, color: '#166534', marginTop: 4 }}>
-                        Customer can now complete payment / returns.
-                      </Text>
-                    </View>
-                  )}
-
-                  {/* Stage 3: Payment Resolution */}
+              ) : hasSelection ? (
+                /* Customer has finalized selection */
+                <View style={styles.onlinePaymentCard}>
                   {isCustomerBuyingNothing ? (
-                    /* Customer kept 0 items -> Direct Payment to Rider */
-                    <View style={styles.cashCollectionCard}>
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
-                        <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#fef3c7', justifyContent: 'center', alignItems: 'center' }}>
-                          <Ionicons name="cash" size={26} color="#d97706" />
-                        </View>
-                        <View style={{ flex: 1 }}>
-                          <Text style={{ fontSize: 13, fontWeight: '600', color: '#6b7280' }}>
-                            Collect Direct Payment from Customer
-                          </Text>
-                          <Text style={{ fontSize: 32, fontWeight: '900', color: '#d97706' }}>
-                            ₹{directRiderDue}
-                          </Text>
-                        </View>
-                      </View>
-
-                      <View style={{ backgroundColor: '#fffbeb', padding: 12, borderRadius: 10, marginBottom: 14, borderWidth: 1, borderColor: '#fde68a' }}>
-                        <Text style={{ fontSize: 12, color: '#92400e', fontWeight: '700', marginBottom: 6 }}>
-                          Customer returned all items. Collect directly via Cash or personal UPI:
+                    /* When all items are returned, customer pays rider directly */
+                    <View style={{ backgroundColor: '#ecfdf5', borderRadius: 12, borderWidth: 1.5, borderColor: '#10b981', padding: 14 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                        <Ionicons name="cash" size={22} color="#059669" />
+                        <Text style={{ fontSize: 15, fontWeight: '800', color: '#065f46' }}>
+                          Collect Directly from Customer
                         </Text>
-                        <View style={{ gap: 4, borderTopWidth: 1, borderTopColor: '#fef3c7', paddingTop: 6 }}>
-                          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                            <Text style={{ fontSize: 11, color: '#78350f' }}>Delivery & Return Fee:</Text>
-                            <Text style={{ fontSize: 11, fontWeight: '600', color: '#78350f' }}>₹{unpaidDeliveryCharge + unpaidReturnCharge}</Text>
-                          </View>
-                          {unpaidDeliveryTip > 0 && (
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                              <Text style={{ fontSize: 11, color: '#78350f' }}>Rider Tip:</Text>
-                              <Text style={{ fontSize: 11, fontWeight: '600', color: '#78350f' }}>₹{unpaidDeliveryTip}</Text>
-                            </View>
-                          )}
-                          {overtimeCharge > 0 && (
-                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                              <Text style={{ fontSize: 11, color: '#dc2626' }}>Waiting / Overtime Fee:</Text>
-                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#dc2626' }}>+₹{overtimeCharge}</Text>
-                            </View>
-                          )}
-                          <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: '#fde68a', paddingTop: 4, marginTop: 2 }}>
-                            <Text style={{ fontSize: 12, fontWeight: '800', color: '#78350f' }}>Total Due to Rider:</Text>
-                            <Text style={{ fontSize: 14, fontWeight: '900', color: '#92400e' }}>₹{directRiderDue}</Text>
-                          </View>
-                        </View>
                       </View>
-
+                      <Text style={{ fontSize: 13, color: '#047857', marginBottom: 12 }}>
+                        Customer is returning all items. Please collect <Text style={{ fontWeight: '800' }}>₹{totalPayableAmount}</Text> in Cash or via your UPI QR code.
+                      </Text>
                       <TouchableOpacity
-                        style={[
-                          styles.primaryButton,
-                          {
-                            backgroundColor: '#10b981',
-                            paddingVertical: 14,
-                            borderRadius: 12,
-                          }
-                        ]}
+                        style={{
+                          backgroundColor: '#059669',
+                          paddingVertical: 14,
+                          borderRadius: 10,
+                          alignItems: 'center',
+                          shadowColor: '#059669',
+                          shadowOffset: { width: 0, height: 2 },
+                          shadowOpacity: 0.2,
+                          shadowRadius: 4,
+                          elevation: 3,
+                        }}
                         onPress={handleConfirmCashCollection}
                         disabled={isCollectingCash}
-                        activeOpacity={0.8}
                       >
                         {isCollectingCash ? (
-                          <ActivityIndicator size="small" color="#fff" />
+                          <ActivityIndicator size="small" color="#ffffff" />
                         ) : (
-                          <>
-                            <Ionicons name="checkmark-done-circle" size={24} color="#fff" />
-                            <Text style={[styles.primaryButtonText, { fontSize: 16, fontWeight: '800' }]}>
-                              Cash / UPI Collected (₹{directRiderDue})
-                            </Text>
-                          </>
+                          <Text style={{ fontSize: 14, fontWeight: '800', color: '#ffffff' }}>
+                            ✓ Confirm Cash / UPI Collected (₹{totalPayableAmount})
+                          </Text>
                         )}
                       </TouchableOpacity>
                     </View>
-                  ) : isPaidOnline ? (
-                    <View style={styles.paymentSuccessCard}>
-                      <Ionicons name="checkmark-circle" size={44} color="#10b981" />
-                      <Text style={styles.paymentSuccessTitle}>Payment Received Online</Text>
-                      <Text style={styles.paymentSuccessSub}>
-                        Customer paid ₹{flashfitsOnlinePayable} online to FlashFits.
-                      </Text>
-                      <TouchableOpacity
-                        style={[styles.primaryButton, { backgroundColor: '#10b981', marginTop: 14, width: '100%' }]}
-                        onPress={() => onNext(hasReturns ? "returnLocation" : "earnings")}
-                      >
-                        <Ionicons name="arrow-forward-circle" size={22} color="#fff" />
-                        <Text style={styles.primaryButtonText}>
-                          {hasReturns ? "Proceed to Return to Shop" : "Complete & View Earnings"}
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  ) : isCustomerBuyingAtLeastOne ? (
-                    /* Customer buying at least 1 item -> Pays FlashFits online */
-                    <View style={styles.onlinePaymentCard}>
+                  ) : (
+                    /* Customer kept >=1 item */
+                    <>
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
                         <View style={{ width: 44, height: 44, borderRadius: 22, backgroundColor: '#ede9fe', justifyContent: 'center', alignItems: 'center' }}>
                           <Ionicons name="phone-portrait" size={24} color="#6366f1" />
                         </View>
                         <View style={{ flex: 1 }}>
                           <Text style={{ fontSize: 13, fontWeight: '600', color: '#6b7280' }}>
-                            Awaiting Customer Online Payment
+                            {orderData?.paymentMethod === 'cod' ? 'Customer Paying via Rider' : 'Customer Paying Online (Razorpay)'}
                           </Text>
                           <Text style={{ fontSize: 28, fontWeight: '900', color: '#4f46e5' }}>
-                            ₹{flashfitsOnlinePayable}
+                            ₹{totalPayableAmount}
                           </Text>
                         </View>
                       </View>
 
                       <View style={{ backgroundColor: '#f8fafc', padding: 12, borderRadius: 10, marginBottom: 14 }}>
                         <Text style={{ fontSize: 12, color: '#475569', fontWeight: '600', marginBottom: 6 }}>
-                          Customer is paying FlashFits online via app:
+                          Payment details on customer's phone:
                         </Text>
                         <View style={{ gap: 4, borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 6 }}>
+                          {acceptedCount > 0 && (
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                              <Text style={{ fontSize: 11, color: '#64748b' }}>Kept Items ({acceptedCount}):</Text>
+                              <Text style={{ fontSize: 11, fontWeight: '600', color: '#1e293b' }}>₹{orderData?.finalBilling?.baseAmount ?? 0}</Text>
+                            </View>
+                          )}
+                          {returnedCount > 0 && (
+                            <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+                              <Text style={{ fontSize: 11, color: '#64748b' }}>Returned Items:</Text>
+                              <Text style={{ fontSize: 11, fontWeight: '600', color: '#1e293b' }}>{returnedCount} item(s)</Text>
+                            </View>
+                          )}
                           <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                            <Text style={{ fontSize: 11, color: '#64748b' }}>Kept Items ({acceptedCount}):</Text>
-                            <Text style={{ fontSize: 11, fontWeight: '600', color: '#1e293b' }}>₹{orderData?.finalBilling?.baseAmount ?? 0}</Text>
-                          </View>
-                          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-                            <Text style={{ fontSize: 11, color: '#64748b' }}>Delivery Fee:</Text>
-                            <Text style={{ fontSize: 11, fontWeight: '600', color: '#1e293b' }}>₹{orderData?.finalBilling?.deliveryCharge ?? unpaidDeliveryCharge}</Text>
+                            <Text style={{ fontSize: 11, color: '#64748b' }}>Delivery & Service Fee:</Text>
+                            <Text style={{ fontSize: 11, fontWeight: '600', color: '#1e293b' }}>₹{(orderData?.finalBilling?.deliveryCharge ?? unpaidDeliveryCharge) + (orderData?.finalBilling?.returnCharge ?? unpaidReturnCharge)}</Text>
                           </View>
                           {unpaidDeliveryTip > 0 && (
                             <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
@@ -1043,38 +1066,435 @@ const DeliveryDetails = ({
                             </View>
                           )}
                           <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderTopColor: '#e2e8f0', paddingTop: 4, marginTop: 2 }}>
-                            <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a' }}>Total Online Payable:</Text>
-                            <Text style={{ fontSize: 13, fontWeight: '900', color: '#4f46e5' }}>₹{flashfitsOnlinePayable}</Text>
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: '#0f172a' }}>Total Payable:</Text>
+                            <Text style={{ fontSize: 13, fontWeight: '900', color: '#4f46e5' }}>₹{totalPayableAmount}</Text>
                           </View>
                         </View>
                       </View>
 
-                      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 8 }}>
-                        <ActivityIndicator size="small" color="#6366f1" />
-                        <Text style={{ fontSize: 13, color: '#6366f1', fontWeight: '600' }}>
-                          Waiting for customer payment confirmation...
-                        </Text>
+                      {orderData?.paymentMethod === 'cod' || orderData?.deliveryRiderStatus === 'collecting_cash' ? (
+                        <View style={{ marginTop: 12, backgroundColor: '#ecfdf5', borderRadius: 12, borderWidth: 1.5, borderColor: '#10b981', padding: 14 }}>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                            <Ionicons name="cash" size={22} color="#059669" />
+                            <Text style={{ fontSize: 15, fontWeight: '800', color: '#065f46' }}>
+                              Customer Chose Pay to Rider
+                            </Text>
+                          </View>
+                          <Text style={{ fontSize: 13, color: '#047857', marginBottom: 12 }}>
+                            Please collect <Text style={{ fontWeight: '800' }}>₹{totalPayableAmount}</Text> in Cash or via your UPI QR code.
+                          </Text>
+                          <TouchableOpacity
+                            style={{
+                              backgroundColor: '#059669',
+                              paddingVertical: 14,
+                              borderRadius: 10,
+                              alignItems: 'center',
+                              shadowColor: '#059669',
+                              shadowOffset: { width: 0, height: 2 },
+                              shadowOpacity: 0.2,
+                              shadowRadius: 4,
+                              elevation: 3,
+                            }}
+                            onPress={handleConfirmCashCollection}
+                            disabled={isCollectingCash}
+                          >
+                            {isCollectingCash ? (
+                              <ActivityIndicator size="small" color="#ffffff" />
+                            ) : (
+                              <Text style={{ fontSize: 14, fontWeight: '800', color: '#ffffff' }}>
+                                ✓ Confirm Cash / UPI Collected (₹{totalPayableAmount})
+                              </Text>
+                            )}
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, paddingVertical: 8 }}>
+                            <ActivityIndicator size="small" color="#6366f1" />
+                            <Text style={{ fontSize: 13, color: '#6366f1', fontWeight: '600' }}>
+                              Customer is paying via Razorpay on app...
+                            </Text>
+                          </View>
+
+                          {/* Cash collection fallback if customer cannot pay online */}
+                          <TouchableOpacity
+                            style={{ marginTop: 8, borderColor: '#e2e8f0', borderWidth: 1, paddingVertical: 10, borderRadius: 8, alignItems: 'center', backgroundColor: '#f1f5f9' }}
+                            onPress={handleConfirmCashCollection}
+                            disabled={isCollectingCash}
+                          >
+                            {isCollectingCash ? (
+                              <ActivityIndicator size="small" color="#6b7280" />
+                            ) : (
+                              <Text style={{ fontSize: 12, color: '#475569', fontWeight: '600' }}>
+                                💵 Or collect Cash / UPI directly: ₹{totalPayableAmount}
+                              </Text>
+                            )}
+                          </TouchableOpacity>
+                        </>
+                      )}
+                    </>
+                  )}
+                </View>
+              ) : (
+                /* Customer hasn't finalized selection yet */
+                <View style={[styles.infoCard, { backgroundColor: '#f8fafc', borderColor: '#cbd5e1', borderWidth: 1, alignItems: 'center', paddingVertical: 18 }]}>
+                  <ActivityIndicator size="small" color="#6366f1" style={{ marginBottom: 8 }} />
+                  <Text style={{ fontSize: 15, fontWeight: '700', color: '#1e293b', textAlign: 'center' }}>
+                    Awaiting Customer Item Selection
+                  </Text>
+                  <Text style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 4, paddingHorizontal: 12 }}>
+                    Customer is reviewing items and selecting what to keep or return.
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#475569', marginTop: 6 }}>
+                    • Customer will complete payment directly via Razorpay on their app
+                  </Text>
+                </View>
+              )}
+
+              {/* Verification Photo Section (Itemized multi-photo for returned Try & Buy items) */}
+              {requiresPhoto && (
+                !isPhotoVerified ? (
+                  items.filter((i: any) => i.tryStatus === 'returned').length > 0 ? (
+                    /* ── Itemized Return Photos Mode ── */
+                    <View style={{
+                      backgroundColor: '#ffffff',
+                      borderRadius: 16,
+                      padding: 16,
+                      borderWidth: 2,
+                      borderColor: '#6366f1',
+                      shadowColor: '#6366f1',
+                      shadowOffset: { width: 0, height: 4 },
+                      shadowOpacity: 0.12,
+                      shadowRadius: 8,
+                      elevation: 4,
+                    }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 12 }}>
+                        <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: '#ede9fe', justifyContent: 'center', alignItems: 'center' }}>
+                          <Ionicons name="camera" size={22} color="#4f46e5" />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 15, fontWeight: '800', color: '#1e293b' }}>
+                            Return Item Evidence ({items.filter((i: any) => i.tryStatus === 'returned').length} Items)
+                          </Text>
+                          <Text style={{ fontSize: 12, color: '#64748b' }}>
+                            Capture multiple photos for EACH returned item before heading to merchant
+                          </Text>
+                        </View>
                       </View>
+
+                      {/* Camera viewfinder if camera is active */}
+                      {cameraActive && permission?.granted ? (
+                        <View style={{ marginBottom: 14 }}>
+                          <View style={{ backgroundColor: '#f1f5f9', padding: 8, borderRadius: 8, marginBottom: 8, flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', flex: 1 }} numberOfLines={1}>
+                              Photo for: {activeItemForPhoto?.name || 'General Item'}
+                            </Text>
+                            <View style={{ flexDirection: 'row', gap: 4 }}>
+                              {(['front', 'back', 'tag', 'defect'] as const).map((cap) => (
+                                <TouchableOpacity
+                                  key={cap}
+                                  onPress={() => setPhotoCaption(cap)}
+                                  style={{
+                                    paddingHorizontal: 6,
+                                    paddingVertical: 2,
+                                    borderRadius: 4,
+                                    backgroundColor: photoCaption === cap ? '#4f46e5' : '#e2e8f0',
+                                  }}
+                                >
+                                  <Text style={{ fontSize: 10, fontWeight: '700', color: photoCaption === cap ? '#fff' : '#475569' }}>
+                                    {cap.toUpperCase()}
+                                  </Text>
+                                </TouchableOpacity>
+                              ))}
+                            </View>
+                          </View>
+
+                          <View style={styles.cameraBox}>
+                            <CameraView ref={cameraRef} style={styles.camera} facing="back" />
+                          </View>
+
+                          <View style={[styles.btnRow, { marginTop: 8 }]}>
+                            <TouchableOpacity style={[styles.secondaryBtn, { flex: 1 }]} onPress={() => setCameraActive(false)}>
+                              <Text style={styles.secondaryBtnText}>Cancel</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity style={[styles.actionBtn, { flex: 1.5, backgroundColor: '#10b981' }]} onPress={handleCapturePhoto}>
+                              <Ionicons name="camera" size={20} color="#fff" />
+                              <Text style={styles.actionBtnText}>Snap ({photoCaption})</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      ) : null}
+
+                      {/* Returned items cards */}
+                      {items.filter((i: any) => i.tryStatus === 'returned').map((item: any, idx: number) => {
+                        const key = String(item._id || item.productId || idx);
+                        const photos = itemPhotos[key] || [];
+                        const isComplete = photos.length > 0;
+
+                        return (
+                          <View
+                            key={key}
+                            style={{
+                              backgroundColor: '#f8fafc',
+                              borderRadius: 12,
+                              padding: 12,
+                              marginBottom: 10,
+                              borderWidth: 1,
+                              borderColor: isComplete ? '#86efac' : '#e2e8f0',
+                            }}
+                          >
+                            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                              <View style={{ flex: 1, marginRight: 8 }}>
+                                <Text style={{ fontSize: 14, fontWeight: '700', color: '#1e293b' }} numberOfLines={1}>
+                                  {item.name}
+                                </Text>
+                                <Text style={{ fontSize: 12, color: '#64748b' }}>
+                                  Size: {item.size || 'N/A'} • {item.returnReason ? `Reason: ${item.returnReason}` : 'Returning'}
+                                </Text>
+                              </View>
+                              <View
+                                style={{
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 3,
+                                  borderRadius: 10,
+                                  backgroundColor: isComplete ? '#dcfce7' : '#fee2e2',
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: isComplete ? '#15803d' : '#b91c1c' }}>
+                                  {isComplete ? `✓ ${photos.length} Photo${photos.length > 1 ? 's' : ''}` : 'Photo Required'}
+                                </Text>
+                              </View>
+                            </View>
+
+                            {/* Horizontal preview of captured photos */}
+                            {photos.length > 0 && (
+                              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 8 }}>
+                                {photos.map((p, pIdx) => (
+                                  <View key={pIdx} style={{ marginRight: 8, position: 'relative' }}>
+                                    <Image source={{ uri: p.uri }} style={{ width: 60, height: 60, borderRadius: 8 }} />
+                                    <View style={{ position: 'absolute', bottom: 2, left: 2, right: 2, backgroundColor: 'rgba(0,0,0,0.65)', borderRadius: 4, paddingHorizontal: 2 }}>
+                                      <Text style={{ fontSize: 9, color: '#fff', textAlign: 'center', textTransform: 'capitalize' }}>
+                                        {p.caption}
+                                      </Text>
+                                    </View>
+                                    <TouchableOpacity
+                                      onPress={() => handleRemoveItemPhoto(key, pIdx)}
+                                      style={{
+                                        position: 'absolute',
+                                        top: -4,
+                                        right: -4,
+                                        backgroundColor: '#ef4444',
+                                        borderRadius: 10,
+                                        width: 18,
+                                        height: 18,
+                                        justifyContent: 'center',
+                                        alignItems: 'center',
+                                      }}
+                                    >
+                                      <Ionicons name="close" size={12} color="#fff" />
+                                    </TouchableOpacity>
+                                  </View>
+                                ))}
+                              </ScrollView>
+                            )}
+
+                            {/* Buttons to snap photo or pick from gallery */}
+                            <View style={{ flexDirection: 'row', gap: 8 }}>
+                              <TouchableOpacity
+                                style={{
+                                  flex: 1,
+                                  backgroundColor: '#4f46e5',
+                                  paddingVertical: 7,
+                                  borderRadius: 8,
+                                  flexDirection: 'row',
+                                  justifyContent: 'center',
+                                  alignItems: 'center',
+                                  gap: 6,
+                                }}
+                                onPress={() => {
+                                  setActiveItemForPhoto(item);
+                                  handleStartCamera();
+                                }}
+                              >
+                                <Ionicons name="camera" size={16} color="#fff" />
+                                <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>
+                                  + Take Photo ({photos.length})
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={{
+                                  paddingHorizontal: 12,
+                                  backgroundColor: '#ffffff',
+                                  borderRadius: 8,
+                                  justifyContent: 'center',
+                                  alignItems: 'center',
+                                  borderWidth: 1,
+                                  borderColor: '#cbd5e1',
+                                }}
+                                onPress={() => {
+                                  setActiveItemForPhoto(item);
+                                  handlePickFromGallery();
+                                }}
+                              >
+                                <Ionicons name="images-outline" size={16} color="#475569" />
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        );
+                      })}
+
+                      {/* Confirm & Submit All Return Evidence */}
+                      <TouchableOpacity
+                        style={[
+                          styles.actionBtn,
+                          { backgroundColor: '#10b981', marginTop: 6 },
+                          isUploadingPhoto && styles.actionBtnDisabled,
+                        ]}
+                        onPress={handleSubmitPhoto}
+                        disabled={isUploadingPhoto}
+                      >
+                        {isUploadingPhoto ? (
+                          <ActivityIndicator color="#fff" size="small" />
+                        ) : (
+                          <>
+                            <Ionicons name="cloud-upload" size={20} color="#fff" />
+                            <Text style={styles.actionBtnText}>Confirm & Upload All Return Photos</Text>
+                          </>
+                        )}
+                      </TouchableOpacity>
                     </View>
                   ) : (
-                    /* Customer hasn't finalized selection yet */
-                    <View style={[styles.infoCard, { backgroundColor: '#f8fafc', borderColor: '#cbd5e1', borderWidth: 1, alignItems: 'center', paddingVertical: 18 }]}>
-                      <ActivityIndicator size="small" color="#6366f1" style={{ marginBottom: 8 }} />
-                      <Text style={{ fontSize: 15, fontWeight: '700', color: '#1e293b', textAlign: 'center' }}>
-                        Awaiting Customer Item Selection
-                      </Text>
-                      <Text style={{ fontSize: 12, color: '#64748b', textAlign: 'center', marginTop: 4, paddingHorizontal: 12 }}>
-                        Customer is reviewing items and selecting what to keep or return.
-                      </Text>
-                      <Text style={{ fontSize: 11, color: '#475569', marginTop: 6 }}>
-                        • If buying ≥1: Pays FlashFits online (including delivery fee & tip)
-                      </Text>
-                      <Text style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
-                        • If buying 0: Pays you delivery & waiting fees directly
+                    /* ── Fallback Single Photo Mode (if no specific returned item found) ── */
+                    <View style={{
+                      backgroundColor: '#ffffff',
+                      borderRadius: 16,
+                      padding: 16,
+                      borderWidth: 2,
+                      borderColor: '#6366f1',
+                      shadowColor: '#6366f1',
+                      shadowOffset: { width: 0, height: 4 },
+                      shadowOpacity: 0.12,
+                      shadowRadius: 8,
+                      elevation: 4,
+                    }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                        <View style={{ width: 40, height: 40, borderRadius: 20, backgroundColor: '#ede9fe', justifyContent: 'center', alignItems: 'center' }}>
+                          <Ionicons name="camera" size={22} color="#4f46e5" />
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 15, fontWeight: '800', color: '#1e293b' }}>
+                            Return Photo Evidence
+                          </Text>
+                          <Text style={{ fontSize: 12, color: '#64748b' }}>
+                            Capture verification photo of returned parcel
+                          </Text>
+                        </View>
+                      </View>
+
+                      {/* Camera viewfinder / preview box */}
+                      <View style={styles.photoContainer}>
+                        {capturedImage ? (
+                          <View style={styles.imagePreviewWrapper}>
+                            <Image source={{ uri: capturedImage }} style={styles.imagePreview} />
+                            <View style={styles.previewBadge}>
+                              <Ionicons name="checkmark-circle" size={16} color="#10b981" />
+                              <Text style={styles.previewBadgeText}>Photo Ready</Text>
+                            </View>
+                          </View>
+                        ) : cameraActive && permission?.granted ? (
+                          <View style={styles.cameraBox}>
+                            <CameraView ref={cameraRef} style={styles.camera} facing="back" />
+                            <View style={styles.cameraOverlay}>
+                              <View style={styles.scanFrame}>
+                                <View style={[styles.corner, styles.cornerTL]} />
+                                <View style={[styles.corner, styles.cornerTR]} />
+                                <View style={[styles.corner, styles.cornerBL]} />
+                                <View style={[styles.corner, styles.cornerBR]} />
+                              </View>
+                              <Text style={styles.cameraGuideText}>Position items inside frame</Text>
+                            </View>
+                          </View>
+                        ) : (
+                          <View style={styles.photoPlaceholder}>
+                            <View style={styles.photoIconCircle}>
+                              <Ionicons name="camera" size={34} color="#6366f1" />
+                            </View>
+                            <Text style={styles.photoPlaceholderTitle}>Capture Verification Photo</Text>
+                            <Text style={styles.photoPlaceholderSub}>Ensure items and tags are clearly visible</Text>
+                          </View>
+                        )}
+                      </View>
+
+                      {/* Photo Action Buttons */}
+                      <View style={styles.photoControls}>
+                        {!capturedImage ? (
+                          !cameraActive ? (
+                            <View style={styles.btnRow}>
+                              <TouchableOpacity style={[styles.actionBtn, { flex: 1 }]} onPress={handleStartCamera}>
+                                <Ionicons name="camera" size={20} color="#fff" />
+                                <Text style={styles.actionBtnText}>Open Camera</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity style={styles.secondaryBtn} onPress={handlePickFromGallery}>
+                                <Ionicons name="images-outline" size={20} color="#475569" />
+                                <Text style={styles.secondaryBtnText}>Gallery</Text>
+                              </TouchableOpacity>
+                            </View>
+                          ) : (
+                            <View style={styles.btnRow}>
+                              <TouchableOpacity style={[styles.secondaryBtn, { flex: 1 }]} onPress={() => setCameraActive(false)}>
+                                <Text style={styles.secondaryBtnText}>Cancel</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity style={[styles.actionBtn, { flex: 1.5, backgroundColor: '#10b981' }]} onPress={handleCapturePhoto}>
+                                <Ionicons name="camera" size={20} color="#fff" />
+                                <Text style={styles.actionBtnText}>Capture</Text>
+                              </TouchableOpacity>
+                            </View>
+                          )
+                        ) : (
+                          <View style={{ gap: 8 }}>
+                            <TouchableOpacity
+                              style={[styles.actionBtn, { backgroundColor: '#10b981' }, isUploadingPhoto && styles.actionBtnDisabled]}
+                              onPress={handleSubmitPhoto}
+                              disabled={isUploadingPhoto}
+                            >
+                              {isUploadingPhoto ? (
+                                <ActivityIndicator color="#fff" size="small" />
+                              ) : (
+                                <>
+                                  <Ionicons name="cloud-upload" size={20} color="#fff" />
+                                  <Text style={styles.actionBtnText}>Confirm & Submit Photo</Text>
+                                </>
+                              )}
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.secondaryBtn}
+                              onPress={() => {
+                                setCapturedImage(null);
+                                setCameraActive(true);
+                              }}
+                              disabled={isUploadingPhoto}
+                            >
+                              <Ionicons name="refresh" size={18} color="#475569" />
+                              <Text style={styles.secondaryBtnText}>Retake Photo</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+                      </View>
+                    </View>
+                  )
+                ) : (
+                  <View style={[styles.infoCard, { backgroundColor: '#f0fdf4', borderColor: '#86efac', borderWidth: 1 }]}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Ionicons name="checkmark-circle" size={22} color="#16a34a" />
+                      <Text style={{ fontSize: 16, fontWeight: '700', color: '#15803d' }}>
+                        Photo Verified & Evidence Recorded
                       </Text>
                     </View>
-                  )}
-                </>
+                    <Text style={{ fontSize: 13, color: '#166534', marginTop: 4 }}>
+                      Return item photo is saved and verified.
+                    </Text>
+                  </View>
+                )
               )}
             </View>
           )}
@@ -1108,8 +1528,14 @@ const DeliveryDetails = ({
           )}
         </View>
       </ScrollView>
-    );
-  }
+      <ImagePreviewModal
+        visible={!!previewItem}
+        onClose={() => setPreviewItem(null)}
+        item={previewItem}
+      />
+    </>
+  );
+}
 
   return null;
 };
@@ -1590,6 +2016,47 @@ const styles = StyleSheet.create({
     color: "#166534",
     textAlign: "center",
     marginTop: 4,
+  },
+  itemsSectionCard: {
+    backgroundColor: "#ffffff",
+    borderRadius: 16,
+    padding: 14,
+    marginBottom: 16,
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+    shadowColor: "#0f172a",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2,
+  },
+  itemsSectionHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 12,
+    paddingBottom: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: "#f1f5f9",
+  },
+  itemsSectionTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#1e293b",
+  },
+  itemsIconWrap: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: "#ede9fe",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  itemsSubtitleHint: {
+    fontSize: 11,
+    color: "#64748b",
+    fontStyle: "italic",
+    fontWeight: "500",
   },
 });
 

@@ -15,6 +15,7 @@ import {
   Image
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
+import { router } from 'expo-router';
 
 const { width, height } = Dimensions.get('window');
 
@@ -299,7 +300,12 @@ const LoginScreen = ({ onSendOTP }: { onSendOTP: (phone: string) => void }) => {
           <View style={styles.footer}>
             <Text style={styles.footerText}>
               🔒 By continuing, you agree to our{' '}
-              <Text style={styles.linkText}>Terms & Privacy Policy</Text>
+              <Text
+                style={styles.linkText}
+                onPress={() => router.push('/(profile)/terms')}
+              >
+                Terms & Privacy Policy
+              </Text>
             </Text>
           </View>
         </Animated.View>

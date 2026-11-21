@@ -245,9 +245,13 @@ const OrderFlow: React.FC = () => {
   }, [currentStep, verifyReadinessForActiveOrder]);
 
   // Also listen for real-time orderAssigned in OrderFlow
+  // Also listen for real-time orderAssigned in OrderFlow
   useEffect(() => {
     const handleOrderAssigned = async (payload: any) => {
       if (!payload || payload.orderStatus === "completed" || payload.orderStatus === "cancelled") return;
+
+      const payloadId = String(payload._id || payload.orderId || "").trim();
+      const currentId = String(order?._id || order?.orderId || "").trim();
 
       // Guard: If order is already accepted or delivery is already in progress, NEVER reset to step 0!
       const isAlreadyAccepted =
@@ -258,9 +262,15 @@ const OrderFlow: React.FC = () => {
       const storedStep = safeParseStep(storedStepStr);
 
       if (isAlreadyAccepted || storedStep > 0 || currentStep > 0) {
-        console.log(
-          `ℹ️ OrderFlow: Ignoring orderAssigned step 0 reset — order status: ${payload.deliveryRiderStatus}, step: ${storedStep || currentStep}`
-        );
+        if (currentId && payloadId && payloadId !== currentId) {
+          console.log(
+            `🛡️ OrderFlow: Ignoring orderAssigned offer #${payloadId} because order #${currentId} is in progress (step: ${storedStep || currentStep})`
+          );
+        } else {
+          console.log(
+            `ℹ️ OrderFlow: Ignoring orderAssigned step 0 reset — order status: ${payload.deliveryRiderStatus}, step: ${storedStep || currentStep}`
+          );
+        }
         forceStopAlert();
         return;
       }
@@ -311,11 +321,32 @@ const OrderFlow: React.FC = () => {
     return () => {
       emitter.off("orderAssigned", handleOrderAssigned);
     };
-  }, [currentStep]);
+  }, [currentStep, order]);
 
   // Listen for order updates via socket — handles all status transitions
   useEffect(() => {
     const handleOrderUpdate = async (payload: any) => {
+      if (!payload) return;
+
+      const payloadId = String(payload._id || payload.orderId || "").trim();
+      let currentId = String(order?._id || order?.orderId || "").trim();
+
+      if (!currentId) {
+        try {
+          const storedStr = await SecureStore.getItemAsync("acceptOrder");
+          if (storedStr) {
+            const parsed = JSON.parse(storedStr);
+            currentId = String(parsed._id || parsed.orderId || "").trim();
+          }
+        } catch {}
+      }
+
+      // 🛡️ CRITICAL GUARD: Only advance and merge if payload matches our active order!
+      if (payloadId && currentId && payloadId !== currentId) {
+        console.log(`🛡️ OrderFlow: Ignored orderUpdate for #${payloadId} (current order is #${currentId})`);
+        return;
+      }
+
       const incomingStatus = payload.deliveryRiderStatus;
       const incomingOrderStatus = payload.orderStatus;
 
@@ -358,6 +389,7 @@ const OrderFlow: React.FC = () => {
         if (!payload.tip && prevOrder?.tip) merged.tip = prevOrder.tip;
         if (!payload.deliveryTip && prevOrder?.deliveryTip) merged.deliveryTip = prevOrder.deliveryTip;
         if (!payload.finalBilling && prevOrder?.finalBilling) merged.finalBilling = prevOrder.finalBilling;
+        if ((!payload.items || payload.items.length === 0) && prevOrder?.items) merged.items = prevOrder.items;
 
         // Persist merged order
         SecureStore.setItemAsync("acceptOrder", JSON.stringify(merged)).catch(() => {});
@@ -370,7 +402,7 @@ const OrderFlow: React.FC = () => {
     return () => {
       emitter.off("orderUpdate", handleOrderUpdate);
     };
-  }, [currentStep]);
+  }, [currentStep, order]);
 
   // Don't render until we've loaded the persisted step
   if (!stepLoaded) return null;

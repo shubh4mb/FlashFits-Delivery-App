@@ -116,9 +116,19 @@ const ReachPickup: React.FC<ReachPickupProps> = ({ onNext }) => {
     <View style={styles.root}>
       <FakeMap />
       <View style={styles.sheet}>
-        <Text style={styles.locationLabel}>PICKUP LOCATION</Text>
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <Text style={styles.locationLabel}>PICKUP LOCATION</Text>
+          {Boolean(orderData?.orderId || orderData?._id) && (
+            <View style={{ backgroundColor: "#EFF6FF", borderColor: "#BFDBFE", borderWidth: 1, paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8 }}>
+              <Text style={{ fontSize: 12, fontWeight: "800", color: "#1D4ED8" }}>
+                ORDER ID: #{String(orderData?.orderId || orderData?._id).slice(-4).toUpperCase()}
+              </Text>
+            </View>
+          )}
+        </View>
+
         <View style={styles.addressRow}>
-          <View>
+          <View style={{ flex: 1 }}>
             <Text style={styles.addressTitle}>
               {orderData?.shopName ? orderData.shopName : "Shop name not available"}
             </Text>
@@ -129,6 +139,15 @@ const ReachPickup: React.FC<ReachPickupProps> = ({ onNext }) => {
             </Text>
           </View>
         </View>
+
+        {Boolean(orderData?.orderId || orderData?._id) && (
+          <View style={{ backgroundColor: "#FEF3C7", borderColor: "#FDE68A", borderWidth: 1, padding: 12, borderRadius: 10, marginBottom: 16, flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <Text style={{ fontSize: 16 }}>💡</Text>
+            <Text style={{ fontSize: 12, color: "#92400E", fontWeight: "600", flex: 1 }}>
+              Share last 4 digits <Text style={{ fontWeight: "800", color: "#78350F" }}>(#{String(orderData?.orderId || orderData?._id).slice(-4).toUpperCase()})</Text> with the store partner so they can give you the Pickup OTP.
+            </Text>
+          </View>
+        )}
 
         <TouchableOpacity style={styles.button} onPress={handleReachPickup}>
           <Text style={styles.buttonText}>Reach Pickup Location</Text>

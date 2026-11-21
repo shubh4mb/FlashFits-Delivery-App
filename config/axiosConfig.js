@@ -4,10 +4,10 @@ import * as SecureStore from "expo-secure-store";
 // import {BACKEND_URL} from "../app.config.ts";
 import Constants from "expo-constants";
 
-const BACKEND_URL =
+export const BACKEND_URL =
   Constants.expoConfig?.extra?.BACKEND_URL ||
   Constants.manifest?.extra?.BACKEND_URL ||
-  "http://192.168.29.230:5000";
+  "https://api.theflashfits.com";
 
 const api = axios.create({
   baseURL: `${BACKEND_URL}/api/`,

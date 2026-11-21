@@ -65,6 +65,7 @@ const DeliveryPartnerEnrollment = () => {
   const [bankName, setBankName] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [ifsc, setIfsc] = useState('');
+  const [termsAccepted, setTermsAccepted] = useState(false);
 
   const [loading, setLoading] = useState(false);
 
@@ -203,6 +204,14 @@ const DeliveryPartnerEnrollment = () => {
 
       if (accountNumber !== confirmAccountNumber) {
         Alert.alert('Mismatch', 'Account numbers do not match. Please recheck.');
+        return;
+      }
+
+      if (!termsAccepted) {
+        Alert.alert(
+          'Agreement Required',
+          'Please review and agree to the FlashFits Delivery Partner Terms of Service & Policies to complete your enrollment.'
+        );
         return;
       }
 
@@ -688,6 +697,50 @@ const DeliveryPartnerEnrollment = () => {
                 returnKeyType="done"
               />
             </View>
+
+            {/* Terms and Conditions Acceptance */}
+            <TouchableOpacity
+              onPress={() => setTermsAccepted(!termsAccepted)}
+              style={styles.termsAgreementBox}
+              activeOpacity={0.8}
+            >
+              <View style={[styles.checkbox, termsAccepted && styles.checkboxChecked]}>
+                {termsAccepted && <Ionicons name="checkmark" size={16} color="white" />}
+              </View>
+              <Text style={styles.termsAgreementText}>
+                I have read and agree to the{' '}
+                <Text
+                  style={styles.termsLink}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    router.push('/(profile)/terms?tab=terms');
+                  }}
+                >
+                  Partner Terms of Service
+                </Text>
+                ,{' '}
+                <Text
+                  style={styles.termsLink}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    router.push('/(profile)/terms?tab=trybuy');
+                  }}
+                >
+                  Try & Buy Protocol
+                </Text>
+                , and{' '}
+                <Text
+                  style={styles.termsLink}
+                  onPress={(e) => {
+                    e.stopPropagation();
+                    router.push('/(profile)/terms?tab=privacy');
+                  }}
+                >
+                  GPS Privacy Policy
+                </Text>
+                .
+              </Text>
+            </TouchableOpacity>
           </View>
         )}
 
@@ -1334,6 +1387,29 @@ const styles = StyleSheet.create({
   selectedCityText: {
     color: '#2563eb',
     fontWeight: '600',
+  },
+  termsAgreementBox: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    backgroundColor: '#F9FAFB',
+    borderWidth: 1,
+    borderColor: '#E5E7EB',
+    borderRadius: 12,
+    padding: 14,
+    marginTop: 20,
+    marginBottom: 8,
+    gap: 12,
+  },
+  termsAgreementText: {
+    flex: 1,
+    fontSize: 13,
+    color: '#4B5563',
+    lineHeight: 19,
+  },
+  termsLink: {
+    color: '#2563EB',
+    fontWeight: '700',
+    textDecorationLine: 'underline',
   },
 });
 

@@ -151,7 +151,7 @@ export default function HomeScreen() {
                 tip: dTip,
                 deliveryTip: dTip,
                 finalBilling: o?.finalBilling,
-                shopName: o?.merchantId?.shopName || "Unknown Shop",
+                shopName: o?.shopName || o?.merchantId?.shopName || o?.warehouseDetails?.name || "Unknown Shop",
                 items: o?.items,
                 deliveryDistance: o?.deliveryDistance,
                 customerLocation: o?.customerLocation,
@@ -164,11 +164,23 @@ export default function HomeScreen() {
               await SecureStore.setItemAsync("acceptOrder", JSON.stringify(orderData));
               await SecureStore.setItemAsync("orderStep", String(startStep));
             } else {
-              await SecureStore.deleteItemAsync("acceptOrder");
-              await SecureStore.deleteItemAsync("currentOrderId");
-              await SecureStore.deleteItemAsync("orderStep");
-              await SecureStore.deleteItemAsync("status");
-              await SecureStore.deleteItemAsync("startTime");
+              // 🛡️ Only clear local storage if rider does NOT have an active in-flight order (steps 1 to 8)
+              const storedOrderStr = await SecureStore.getItemAsync("acceptOrder");
+              const storedStepStr = await SecureStore.getItemAsync("orderStep");
+              let localStep = 0;
+              if (storedStepStr) {
+                const raw = typeof storedStepStr === "string" && storedStepStr.startsWith('"')
+                  ? JSON.parse(storedStepStr)
+                  : storedStepStr;
+                localStep = parseInt(raw, 10) || 0;
+              }
+              if (!storedOrderStr || localStep === 0 || localStep >= 9) {
+                await SecureStore.deleteItemAsync("acceptOrder");
+                await SecureStore.deleteItemAsync("currentOrderId");
+                await SecureStore.deleteItemAsync("orderStep");
+                await SecureStore.deleteItemAsync("status");
+                await SecureStore.deleteItemAsync("startTime");
+              }
             }
             emitter.emit("orderSynced");
           }
@@ -378,7 +390,7 @@ export default function HomeScreen() {
         tip: dTip,
         deliveryTip: dTip,
         finalBilling: payload?.finalBilling,
-        shopName: payload?.merchantId?.shopName || "Unknown Shop",
+        shopName: payload?.shopName || payload?.merchantId?.shopName || payload?.warehouseDetails?.name || "Unknown Shop",
         items: payload?.items,
         deliveryDistance: payload?.deliveryDistance,
         customerLocation: payload?.customerLocation,

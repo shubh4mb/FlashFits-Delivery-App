@@ -1,4 +1,5 @@
 import axiosInstance from "../../config/axiosConfig";
+import { Platform } from "react-native";
 
 // ✅ Accept order
 export const AcceptOrderApi = async (orderId) => {
@@ -146,20 +147,27 @@ export const ConfirmCashCollectionApi = async ({ orderId }) => {
   }
 };
 
-export const UploadReturnPhotosApi = async ({ orderId, photoUris }) => {
+export const UploadReturnPhotosApi = async ({ orderId, photoUris, itemId = null, caption = 'general' }) => {
   try {
     const cleanId = String(orderId).replace(/^["']|["']$/g, '').trim();
     const formData = new FormData();
     formData.append("orderId", cleanId);
+    if (itemId) formData.append("itemId", String(itemId));
+    if (caption) formData.append("caption", String(caption));
 
     const uris = Array.isArray(photoUris) ? photoUris : [photoUris].filter(Boolean);
-    uris.forEach((uri, index) => {
+    uris.forEach((item, index) => {
+      const uri = typeof item === 'string' ? item : item?.uri;
+      if (!uri) return;
       const filename = uri.split('/').pop() || `return_photo_${index}.jpg`;
       const match = /\.(\w+)$/.exec(filename);
-      const type = match ? `image/${match[1]}` : 'image/jpeg';
+      const ext = match ? match[1].toLowerCase() : 'jpg';
+      const type = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+      const cleanUri = Platform.OS === 'android' ? (uri.startsWith('file://') ? uri : `file://${uri}`) : uri;
+
       formData.append("photos", {
-        uri,
-        name: filename,
+        uri: cleanUri,
+        name: filename.includes('.') ? filename : `${filename}.jpg`,
         type,
       });
     });
@@ -168,6 +176,8 @@ export const UploadReturnPhotosApi = async ({ orderId, photoUris }) => {
       headers: {
         "Content-Type": "multipart/form-data",
       },
+      transformRequest: (data) => data,
+      timeout: 60000,
     });
     return response.data;
   } catch (error) {

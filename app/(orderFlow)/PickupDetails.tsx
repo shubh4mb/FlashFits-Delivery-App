@@ -11,6 +11,8 @@ import {
 } from "react-native";
 import * as SecureStore from "expo-secure-store";
 import { VerifyPickupOtpApi } from "../api/orderFlow";
+import { OrderItemCard } from "../../components/OrderFlowComponents/OrderItemCard";
+import { ImagePreviewModal } from "../../components/OrderFlowComponents/ImagePreviewModal";
 
 const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
   const [code, setCode] = useState("");
@@ -19,6 +21,7 @@ const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
   const [itemsExpanded, setItemsExpanded] = useState(true);
   const [notesExpanded, setNotesExpanded] = useState(true);
   const [loading, setLoading] = useState(true);
+  const [previewItem, setPreviewItem] = useState<any | null>(null);
 
   useEffect(() => {
     const fetchOrder = async () => {
@@ -104,6 +107,12 @@ const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
         {/* OTP */}
         <View style={styles.verificationCard}>
           <Text style={styles.verificationTitle}>🔐 Pickup Verification</Text>
+          <View style={{ backgroundColor: '#FEF3C7', borderColor: '#FDE68A', borderWidth: 1, padding: 10, borderRadius: 8, marginVertical: 8, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Text style={{ fontSize: 14 }}>💡</Text>
+            <Text style={{ fontSize: 12, color: '#92400E', fontWeight: '600', flex: 1 }}>
+              Tell merchant Order ID <Text style={{ fontWeight: '800', color: '#78350F' }}>#{String(order?.orderId || order?._id || '').slice(-4).toUpperCase()}</Text> to receive the 4-digit pickup code.
+            </Text>
+          </View>
           <Text style={styles.verificationSubtext}>
             Enter the 4-digit pickup code provided by the store
           </Text>
@@ -137,9 +146,11 @@ const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
           <View style={styles.summaryGrid}>
             <View style={styles.summaryItem}>
               <Text style={styles.summaryValue}>
-                {order.items?.length || 0}
+                {order.items?.filter((i: any) => i.status !== 'out_of_stock')?.length ?? order.items?.length ?? 0}
               </Text>
-              <Text style={styles.summaryLabel}>Total Items</Text>
+              <Text style={styles.summaryLabel}>
+                {order.hasUnavailableItems ? 'To Pickup' : 'Total Items'}
+              </Text>
             </View>
             <View style={styles.summaryItem}>
               <Text style={styles.summaryValue}>{order.distance || "—"}</Text>
@@ -154,33 +165,25 @@ const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
           onPress={() => setItemsExpanded(!itemsExpanded)}
         >
           <View style={styles.expandHeader}>
-            <Text style={styles.cardTitle}>📋 Items to Pickup</Text>
+            <Text style={styles.cardTitle}>
+              📋 Items to Pickup{order.hasUnavailableItems ? ` (${order.items?.filter((i: any) => i.status !== 'out_of_stock')?.length || 0} active)` : ''}
+            </Text>
             <Text style={styles.expandIcon}>{itemsExpanded ? "▼" : "▶"}</Text>
           </View>
 
           {itemsExpanded && order.items && (
             <View style={styles.expandedContent}>
+              <Text style={{ fontSize: 11, color: '#64748b', fontStyle: 'italic', marginBottom: 8 }}>
+                Tap photo to inspect garment details
+              </Text>
               {order.items.map((item: any, index: number) => (
-                <View
-                  key={item.id || index}
-                  style={[
-                    styles.itemRow,
-                    index !== order.items.length - 1 && styles.itemBorder,
-                  ]}
-                >
-                  <View style={styles.itemQuantity}>
-                    <Text style={styles.quantityText}>{item.quantity}x</Text>
-                  </View>
-                  <View style={styles.itemDetails}>
-                    <Text style={styles.itemName}>{item.name}</Text>
-                    {item.sku && (
-                      <Text style={styles.itemSku}>SKU: {item.sku}</Text>
-                    )}
-                    {item.notes && (
-                      <Text style={styles.itemNotes}>Note: {item.notes}</Text>
-                    )}
-                  </View>
-                </View>
+                <OrderItemCard
+                  key={item._id || item.variantId || item.id || index}
+                  item={item}
+                  index={index}
+                  onPreviewPhoto={(it) => setPreviewItem(it)}
+                  showStatusBadge={false}
+                />
               ))}
             </View>
           )}
@@ -207,6 +210,11 @@ const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
           </TouchableOpacity>
         )}
       </View>
+      <ImagePreviewModal
+        visible={!!previewItem}
+        onClose={() => setPreviewItem(null)}
+        item={previewItem}
+      />
     </ScrollView>
   );
 };
