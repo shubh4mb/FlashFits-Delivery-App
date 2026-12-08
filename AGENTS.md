@@ -124,6 +124,18 @@ A simulator cannot verify any of those, and they are the four things riders actu
 
 Three failed fix attempts on one problem → stop, revert, record it in `docs/KNOWN-ISSUES.md`, tell the human.
 
+## Agent skills
+
+Before starting a task below, open that skill’s `SKILL.md` in `.agents/skills/<name>/` (Claude Code also lists it
+automatically). Repo rules win over a skill.
+
+| When you are doing this | Read this skill first |
+|---|---|
+| Writing or reviewing React Native screens, lists, animation | `react-native-skills` |
+| Slow screens, dropped frames, memory, bundle size | `react-native-best-practices` |
+
+What is installed, what was rejected and why: `../FF_api_web/docs/ecosystem/AGENT-SKILLS.md`.
+
 ## Git
 
 Commit explicit paths, never `git add -A` — note `.env` is present in this repo and must never be staged
