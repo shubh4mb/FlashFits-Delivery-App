@@ -10,13 +10,16 @@ import {
   ActivityIndicator,
 } from "react-native";
 import * as SecureStore from "expo-secure-store";
-import { VerifyPickupOtpApi } from "../api/orderFlow";
+import { useRouter } from "expo-router";
+import { VerifyPickupOtpApi, ReportShopClosedApi } from "../api/orderFlow";
 import { OrderItemCard } from "../../components/OrderFlowComponents/OrderItemCard";
 import { ImagePreviewModal } from "../../components/OrderFlowComponents/ImagePreviewModal";
 
 const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
+  const router = useRouter();
   const [code, setCode] = useState("");
   const [isVerifying, setIsVerifying] = useState(false);
+  const [isReportingClosed, setIsReportingClosed] = useState(false);
   const [order, setOrder] = useState<any>(null);
   const [itemsExpanded, setItemsExpanded] = useState(true);
   const [notesExpanded, setNotesExpanded] = useState(true);
@@ -61,6 +64,38 @@ const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
     } finally {
       setIsVerifying(false);
     }
+  };
+
+  const handleReportShopClosed = () => {
+    const targetOrderId = order?.orderId || order?._id;
+    if (!targetOrderId) return;
+
+    Alert.alert(
+      "Store Physically Closed?",
+      "Confirm if the shop is closed right now. This will notify & refund the customer, mark the shop offline, and release this order.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Report Shop Closed",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              setIsReportingClosed(true);
+              await ReportShopClosedApi(targetOrderId);
+              await SecureStore.deleteItemAsync("acceptOrder");
+              await SecureStore.deleteItemAsync("orderStep");
+              Alert.alert("Reported", "Customer has been notified and this order is closed.", [
+                { text: "OK", onPress: () => router.replace("/(home)") },
+              ]);
+            } catch (err: any) {
+              Alert.alert("Error", err?.response?.data?.message || "Could not report closed shop. Please try again.");
+            } finally {
+              setIsReportingClosed(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   if (loading) {
@@ -137,6 +172,20 @@ const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
         >
           <Text style={styles.buttonText}>
             {isVerifying ? "Verifying..." : "✓ Verify & Confirm Pickup"}
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          style={[
+            styles.button,
+            { backgroundColor: "#FEF2F2", borderWidth: 1, borderColor: "#FECACA", marginTop: 10 },
+            isReportingClosed && styles.buttonDisabled,
+          ]}
+          onPress={handleReportShopClosed}
+          disabled={isReportingClosed}
+        >
+          <Text style={[styles.buttonText, { color: "#B91C1C" }]}>
+            {isReportingClosed ? "Reporting..." : "Store Closed? Report & Notify Customer"}
           </Text>
         </TouchableOpacity>
 

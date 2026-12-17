@@ -186,3 +186,16 @@ export const UploadReturnPhotosApi = async ({ orderId, photoUris, itemId = null,
   }
 };
 
+export const ReportShopClosedApi = async (orderId, note = "") => {
+  try {
+    const cleanId = String(orderId).replace(/^["']|["']$/g, '').trim();
+    const response = await axiosInstance.post(`/deliveryRider/orders/${encodeURIComponent(cleanId)}/report-shop-closed`, {
+      note,
+    });
+    return response.data;
+  } catch (error) {
+    console.error("❌ ReportShopClosedApi:", error.response?.data || error.message);
+    throw error;
+  }
+};
+
