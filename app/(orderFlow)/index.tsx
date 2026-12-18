@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo, useCallback, useRef } from "react";
-import { AppState } from "react-native";
+import { AppState, TouchableOpacity, Text } from "react-native";
 import { useRouter, useLocalSearchParams } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import AcceptOrder from "./AcceptOrder";
@@ -15,6 +15,7 @@ import { emitter, clearCurrentOrder, connectRiderSocket } from "../../config/soc
 import { forceStopAlert } from "../../utils/alertManager";
 import ReturnItemCamera from "./ReturnItemCamera";
 import DeviceReadinessModal from "@/components/HomeScreen/DeviceReadinessModal";
+import { OrderChatModal } from "../../components/OrderFlowComponents/OrderChatModal";
 import { checkDeviceReadiness } from "@/services/readinessService";
 import { startLocationTracking, sendImmediateLocation } from "@/utils/updateLocation";
 
@@ -93,6 +94,7 @@ const OrderFlow: React.FC = () => {
   const router = useRouter();
   const { step } = useLocalSearchParams();
   const [currentStep, setCurrentStep] = useState<number>(safeParseStep(step) || 0);
+  const [chatVisible, setChatVisible] = useState(false);
   const [order, setOrder] = useState<any>(null);
   const [stepLoaded, setStepLoaded] = useState(false);
 
@@ -427,6 +429,32 @@ const OrderFlow: React.FC = () => {
   return (
     <>
       {currentScreen}
+      {currentStep >= 1 && currentStep <= 8 && (order?._id || order?.orderId) && (
+        <TouchableOpacity
+          onPress={() => setChatVisible(true)}
+          style={{
+            position: "absolute",
+            bottom: 92,
+            right: 16,
+            backgroundColor: "#0F172A",
+            paddingHorizontal: 14,
+            paddingVertical: 10,
+            borderRadius: 999,
+            elevation: 6,
+            shadowColor: "#000",
+            shadowOpacity: 0.2,
+            shadowRadius: 6,
+            shadowOffset: { width: 0, height: 3 },
+          }}
+        >
+          <Text style={{ color: "#fff", fontWeight: "700", fontSize: 13 }}>💬 Chat</Text>
+        </TouchableOpacity>
+      )}
+      <OrderChatModal
+        visible={chatVisible}
+        orderId={String(order?._id || order?.orderId || "")}
+        onClose={() => setChatVisible(false)}
+      />
       <DeviceReadinessModal
         visible={isReadinessModalVisible}
         dismissible={false}

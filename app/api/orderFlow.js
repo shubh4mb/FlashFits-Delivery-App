@@ -186,16 +186,53 @@ export const UploadReturnPhotosApi = async ({ orderId, photoUris, itemId = null,
   }
 };
 
-export const ReportShopClosedApi = async (orderId, note = "") => {
+export const ReportShopClosedApi = async ({ orderId, latitude, longitude, photoUri, note = "" }) => {
   try {
     const cleanId = String(orderId).replace(/^["']|["']$/g, '').trim();
-    const response = await axiosInstance.post(`/deliveryRider/orders/${encodeURIComponent(cleanId)}/report-shop-closed`, {
-      note,
+    const formData = new FormData();
+    formData.append("latitude", String(latitude));
+    formData.append("longitude", String(longitude));
+    if (note) formData.append("note", String(note));
+
+    const filename = photoUri.split('/').pop() || 'shop_closed.jpg';
+    const match = /\.(\w+)$/.exec(filename);
+    const ext = match ? match[1].toLowerCase() : 'jpg';
+    const type = ext === 'jpg' ? 'image/jpeg' : `image/${ext}`;
+    const cleanUri = Platform.OS === 'android' ? (photoUri.startsWith('file://') ? photoUri : `file://${photoUri}`) : photoUri;
+    formData.append("photo", {
+      uri: cleanUri,
+      name: filename.includes('.') ? filename : `${filename}.jpg`,
+      type,
     });
+
+    const response = await axiosInstance.post(
+      `/deliveryRider/orders/${encodeURIComponent(cleanId)}/report-shop-closed`,
+      formData,
+      {
+        headers: { "Content-Type": "multipart/form-data" },
+        transformRequest: (data) => data,
+        timeout: 60000,
+      }
+    );
     return response.data;
   } catch (error) {
     console.error("❌ ReportShopClosedApi:", error.response?.data || error.message);
     throw error;
   }
+};
+
+export const GetRiderOrderChatApi = async (orderId) => {
+  const cleanId = String(orderId).replace(/^["']|["']$/g, '').trim();
+  const response = await axiosInstance.get(`/deliveryRider/orders/${encodeURIComponent(cleanId)}/chat`);
+  return response.data;
+};
+
+export const SendRiderOrderChatApi = async (orderId, text, isQuickReply = false) => {
+  const cleanId = String(orderId).replace(/^["']|["']$/g, '').trim();
+  const response = await axiosInstance.post(`/deliveryRider/orders/${encodeURIComponent(cleanId)}/chat`, {
+    text,
+    isQuickReply,
+  });
+  return response.data;
 };
 

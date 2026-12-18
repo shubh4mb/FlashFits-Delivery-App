@@ -10,6 +10,8 @@ import {
   ActivityIndicator,
 } from "react-native";
 import * as SecureStore from "expo-secure-store";
+import * as Location from "expo-location";
+import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
 import { VerifyPickupOtpApi, ReportShopClosedApi } from "../api/orderFlow";
 import { OrderItemCard } from "../../components/OrderFlowComponents/OrderItemCard";
@@ -71,24 +73,47 @@ const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
     if (!targetOrderId) return;
 
     Alert.alert(
-      "Store Physically Closed?",
-      "Confirm if the shop is closed right now. This will notify & refund the customer, mark the shop offline, and release this order.",
+      "Report Store Closed?",
+      "You must be at the store and take a live photo of the closed storefront. This notifies the merchant, refunds the customer, and closes the order.",
       [
         { text: "Cancel", style: "cancel" },
         {
-          text: "Report Shop Closed",
+          text: "Take Photo & Report",
           style: "destructive",
           onPress: async () => {
             try {
+              const camPerm = await ImagePicker.requestCameraPermissionsAsync();
+              if (camPerm.status !== "granted") {
+                Alert.alert("Camera Required", "Please allow camera access to photograph the closed storefront.");
+                return;
+              }
+              const locPerm = await Location.requestForegroundPermissionsAsync();
+              if (locPerm.status !== "granted") {
+                Alert.alert("Location Required", "Please allow location access to verify you are at the store.");
+                return;
+              }
+
+              const photoRes = await ImagePicker.launchCameraAsync({
+                quality: 0.7,
+                allowsEditing: false,
+              });
+              if (photoRes.canceled || !photoRes.assets?.[0]?.uri) return;
+
               setIsReportingClosed(true);
-              await ReportShopClosedApi(targetOrderId);
+              const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+              await ReportShopClosedApi({
+                orderId: targetOrderId,
+                latitude: pos.coords.latitude,
+                longitude: pos.coords.longitude,
+                photoUri: photoRes.assets[0].uri,
+              });
               await SecureStore.deleteItemAsync("acceptOrder");
               await SecureStore.deleteItemAsync("orderStep");
-              Alert.alert("Reported", "Customer has been notified and this order is closed.", [
+              Alert.alert("Reported", "Closed-shop evidence uploaded. Customer & merchant notified.", [
                 { text: "OK", onPress: () => router.replace("/(home)") },
               ]);
             } catch (err: any) {
-              Alert.alert("Error", err?.response?.data?.message || "Could not report closed shop. Please try again.");
+              Alert.alert("Cannot Report Closed", err?.response?.data?.message || "Could not submit report. Make sure you are within 250m of the store.");
             } finally {
               setIsReportingClosed(false);
             }
@@ -175,19 +200,21 @@ const PickupDetails: React.FC<{ onNext: () => void }> = ({ onNext }) => {
           </Text>
         </TouchableOpacity>
 
-        <TouchableOpacity
-          style={[
-            styles.button,
-            { backgroundColor: "#FEF2F2", borderWidth: 1, borderColor: "#FECACA", marginTop: 10 },
-            isReportingClosed && styles.buttonDisabled,
-          ]}
-          onPress={handleReportShopClosed}
-          disabled={isReportingClosed}
-        >
-          <Text style={[styles.buttonText, { color: "#B91C1C" }]}>
-            {isReportingClosed ? "Reporting..." : "Store Closed? Report & Notify Customer"}
-          </Text>
-        </TouchableOpacity>
+        {order?.orderStatus !== "packed" && (
+          <TouchableOpacity
+            style={[
+              styles.button,
+              { backgroundColor: "#FEF2F2", borderWidth: 1, borderColor: "#FECACA", marginTop: 10 },
+              isReportingClosed && styles.buttonDisabled,
+            ]}
+            onPress={handleReportShopClosed}
+            disabled={isReportingClosed}
+          >
+            <Text style={[styles.buttonText, { color: "#B91C1C" }]}>
+              {isReportingClosed ? "Uploading Photo & Reporting..." : "Store Closed? Take Photo & Report"}
+            </Text>
+          </TouchableOpacity>
+        )}
 
         {/* Summary */}
         <View style={styles.card}>
